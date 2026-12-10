@@ -48,7 +48,7 @@ after_init {
   outputWorks := true
 }
 
-procedure seal (result : outcomeKind) {
+procedure recordOutcome (result : outcomeKind) {
   outcome := result
   sealed := result
   phase := finalized
@@ -61,7 +61,7 @@ action validate {
 
 action rejectValidation {
   require alive ∧ phase = initial
-  seal failed
+  recordOutcome failed
 }
 
 action start {
@@ -71,7 +71,7 @@ action start {
 
 action startupFailure {
   require alive ∧ phase = validated
-  seal failed
+  recordOutcome failed
 }
 
 action submit {
@@ -126,18 +126,18 @@ action persistArtifact (observed : storageKind) {
 action finalize {
   require alive ∧ phase = running ∧ storage ≠ pendingStorage
   if storage = lost then
-    seal unknown
+    recordOutcome unknown
   else if processExit = permissionDenied then
-    seal failed
+    recordOutcome failed
   else if ¬ streamValid then
-    seal unknown
+    recordOutcome unknown
   else if processExit = clean ∧ terminal = endTurn then
-    seal completed
+    recordOutcome completed
   else if (processExit = clean ∧ terminal = incomplete) ∨
       (processExit = agentError ∧ terminal = promptError) then
-    seal failed
+    recordOutcome failed
   else
-    seal unknown
+    recordOutcome unknown
 }
 
 action emit {
