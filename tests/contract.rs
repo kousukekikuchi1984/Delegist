@@ -408,3 +408,36 @@ fn formal_outcome_vectors_at_the_cli_boundary() {
         );
     }
 }
+
+#[test]
+fn interrupted_parent_can_leave_a_live_descendant() {
+    let host = Host::new();
+    host.backend(
+        "0.23.0",
+        r#"
+        (
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                if [ -e "$HOME/release-descendant" ]; then
+                    printf 'ran\n' > "$HOME/descendant"
+                    exit
+                fi
+                /bin/sleep 0.2
+            done
+        ) </dev/null >/dev/null 2>&1 &
+        kill -TERM $$
+        "#,
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2);
+    assert_eq!(receipt["status"], "unknown");
+    fs::write(host.home.join("release-descendant"), "").unwrap();
+    let marker = host.home.join("descendant");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < limit {
+        if fs::read_to_string(&marker).as_deref().ok() == Some("ran\n") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the descendant did not observe the release marker");
+}

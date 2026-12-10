@@ -44,7 +44,7 @@ def main() -> None:
         raise SystemExit("Retry mutation no longer identifies a unique guard")
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:
         mutant = Path(directory) / "Mutant.lean"
-        mutant.write_text(original.replace(guard, "", 1))
+        mutant.write_text(original.replace(guard, "  require attempts = zero ∨ ¬ streamValid\n", 1))
         output = run("lake", "env", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
         if not re.search(r"Violation: safety_failure \(violates: singleTurn\)", output):
             raise SystemExit(output[-12000:])

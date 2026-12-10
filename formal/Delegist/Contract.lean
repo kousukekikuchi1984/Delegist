@@ -1,5 +1,7 @@
 import Lean
 
+set_option warningAsError true
+
 namespace Delegist
 
 inductive Outcome where
@@ -24,6 +26,13 @@ structure Evidence where
 def completionEvidence (e : Evidence) : Prop :=
   e.exit = .clean ∧ e.terminal = .endTurn ∧ e.streamValid = true ∧ e.artifactSaved = true
 
+def failureEvidence (e : Evidence) : Prop :=
+  e.artifactSaved = true ∧
+    (e.exit = .permissionDenied ∨
+      (e.streamValid = true ∧
+        ((e.exit = .clean ∧ e.terminal = .incomplete) ∨
+          (e.exit = .agentError ∧ e.terminal = .promptError))))
+
 def classify (e : Evidence) : Outcome :=
   if !e.artifactSaved then .unknown
   else if e.exit == .permissionDenied then .failed
@@ -37,7 +46,12 @@ def classify (e : Evidence) : Outcome :=
 theorem completed_iff (e : Evidence) :
     classify e = .completed ↔ completionEvidence e := by
   obtain ⟨exit, terminal, valid, saved⟩ := e
-  cases exit <;> cases terminal <;> cases valid <;> cases saved <;> decide
+  cases exit <;> cases terminal <;> cases valid <;> cases saved <;> simp [classify, completionEvidence]
+
+theorem unknown_iff (e : Evidence) :
+    classify e = .unknown ↔ ¬ completionEvidence e ∧ ¬ failureEvidence e := by
+  obtain ⟨exit, terminal, valid, saved⟩ := e
+  cases exit <;> cases terminal <;> cases valid <;> cases saved <;> simp [classify, completionEvidence, failureEvidence]
 
 theorem lost_artifact_unknown (e : Evidence) (lost : e.artifactSaved = false) :
     classify e = .unknown := by
@@ -54,7 +68,7 @@ theorem receipt_budget (syntaxBytes status id error exitCode report : Nat)
 
 open Lean in
 run_cmd do
-  for theoremName in [``completed_iff, ``lost_artifact_unknown, ``receipt_budget] do
+  for theoremName in [``completed_iff, ``unknown_iff, ``lost_artifact_unknown, ``receipt_budget] do
     for axiomName in ← collectAxioms theoremName do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains axiomName do
         throwError "Unexpected proof dependency {axiomName} in {theoremName}"
