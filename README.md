@@ -34,6 +34,7 @@ In the verbose fixture, minimal quiet acpx emitted 20,993 stdout bytes (3,073 es
 
 ## Documentation
 
+- [Versioning and release checkpoints](docs/versioning.md)
 - [Execution contract](docs/architecture.md) · [Security boundary](docs/security.md)
 - [Codex Cloud and Git SHA-256](docs/compatibility.md#git-object-format-and-codex-cloud)
 - [Orchestrator integration and experiment protocol](docs/experiment-protocol.md)

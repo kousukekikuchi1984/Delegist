@@ -42,6 +42,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert (destination / "dispatch").read_bytes() == b"old installation"
     out = subprocess.run([name, "--help"], check=True, capture_output=True)
     assert b"delegist doctor" in out.stdout
+    version = subprocess.run([name, "--version"], check=True, capture_output=True)
+    assert version.stdout == f"delegist {args.version.removeprefix('v')}\n".encode()
+    assert not version.stderr
     (asset,) = [file for file in assets.iterdir() if file.suffix != ".sha256"]
     with asset.open("ab") as f:
         f.write(b"corrupt")

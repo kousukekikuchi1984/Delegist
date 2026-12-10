@@ -3,11 +3,13 @@
 set -eu
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -eq 1 ] || fail "Usage: sh install.sh vMAJOR.MINOR.PATCH"
+[ "$#" -eq 1 ] || fail "Usage: sh install.sh vMAJOR.MINOR.PATCH[-PRERELEASE]"
 version=$1
-case "$version" in *[!v0-9.]*) printf 'Invalid release version\n' >&2; exit 1 ;; esac
-printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' ||
-    fail "Expected a release version such as v0.1.0"
+case "$version" in *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-]*) printf 'Invalid release version\n' >&2; exit 1 ;; esac
+number='(0|[1-9][0-9]*)'
+identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+printf '%s\n' "$version" | LC_ALL=C grep -Eq "^v$number\.$number\.$number(-$identifier(\.$identifier)*)?$" ||
+    fail "Expected a release version such as v0.1.0-alpha.1"
 
 case $(uname -s) in
     Linux) os=linux ;;

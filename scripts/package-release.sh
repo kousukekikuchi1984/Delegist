@@ -6,8 +6,11 @@ if [ "$#" -ne 4 ]; then
     exit 1
 fi
 version=$1
-case "$version" in *[!v0-9.]*) printf 'Invalid release version\n' >&2; exit 1 ;; esac
-printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
+case "$version" in *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-]*) printf 'Invalid release version\n' >&2; exit 1 ;; esac
+number='(0|[1-9][0-9]*)'
+identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+printf '%s\n' "$version" | LC_ALL=C grep -Eq "^v$number\.$number\.$number(-$identifier(\.$identifier)*)?$" ||
+    { printf 'Invalid release version\n' >&2; exit 1; }
 case "$2" in
     x86_64-unknown-linux-musl) platform=linux-x86_64 ;;
     aarch64-unknown-linux-musl) platform=linux-aarch64 ;;
