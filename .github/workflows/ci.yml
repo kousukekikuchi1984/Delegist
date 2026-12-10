@@ -1,23 +1,85 @@
 name: Checks
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
+    name: Native checks (${{ matrix.target }})
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_TARGET: ${{ matrix.target }}
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
     steps:
       - uses: actions/checkout@v6.0.3
-      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
+      - name: Install Rust and verify native architecture
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy --target "$BUILD_TARGET"
+          rustup default 1.90.0
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          test "${host%%-*}" = "${BUILD_TARGET%%-*}"
+          printf 'DISPATCH_BINARY=%s/target/%s/release/dispatch\n' "$PWD" "$BUILD_TARGET" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all-features --locked
-      - run: cargo build --release --locked
+      - run: cargo clippy --locked --target "$BUILD_TARGET" --all-targets --all-features -- -D warnings
+      - name: Deterministic Rust integration tests
+        run: cargo test --locked --target "$BUILD_TARGET" --all-features
+      - name: Build release artifact
+        run: cargo build --release --locked --target "$BUILD_TARGET"
+      - name: Native Linux container check
+        if: runner.os == 'Linux'
+        run: |
+          headers=$(readelf -lW "$DISPATCH_BINARY")
+          if printf '%s\n' "$headers" | grep -q 'INTERP'; then
+            printf 'The musl binary has a dynamic interpreter\n' >&2
+            exit 1
+          fi
+          docker run --rm --read-only --network none --cap-drop ALL \
+            --security-opt no-new-privileges --user 65534:65534 \
+            --mount "type=bind,source=$DISPATCH_BINARY,target=/dispatch,readonly" \
+            alpine:3.22 /bin/sh -ec '
+              /dispatch --help
+              rc=0
+              result=$(/dispatch status) || rc=$?
+              test "$rc" = 1
+              printf "%s\n" "$result" | grep -q UNSUPPORTED_CAPABILITY
+            '
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
       - run: python -m pip install -r benchmarks/requirements.txt
-      - run: python benchmarks/measure.py --repeats 1
-      - run: python tests/reference_smoke.py
+      - run: python benchmarks/measure.py --repeats 1 --binary "$DISPATCH_BINARY"
+      - run: python tests/reference_smoke.py --dispatch "$DISPATCH_BINARY"
+      - name: Verify installer and package release files
+        run: |
+          version=$(python -c 'import tomllib; print("v" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          python tests/distribution.py "$version" "$BUILD_TARGET" "$DISPATCH_BINARY"
+          sh scripts/package-release.sh "$version" "$BUILD_TARGET" "$DISPATCH_BINARY" dist
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+      - name: Provision pinned upstream executables
+        run: |
+          sh scripts/provision-runtime.sh "$RUNNER_TEMP/delegist-runtime"
+          printf '%s\n' "$RUNNER_TEMP/delegist-runtime/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Initialize real ACP adapters without inference
+        run: python tests/adapter_preflight.py --dispatch "$DISPATCH_BINARY"
+      - name: Verify actual acpx transport and permissions with mock peer
+        run: python tests/upstream_smoke.py --dispatch "$DISPATCH_BINARY" --acpx "$(command -v acpx)" --node "$(command -v node)"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: delegist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error

@@ -47,4 +47,4 @@ The [upstream process lifecycle](https://github.com/openclaw/acpx/blob/v0.23.0/d
 
 ## Naming and distribution
 
-No dispatch command was found on the development PATH. The [dispatch crate](https://docs.rs/dispatch/) already exists. Use agent-dispatcher for the Cargo package and dispatch only as a provisional local executable. Hosts with an executable conflict can call the absolute path. Revisit the name and license before distributing standalone binaries. Cargo publishing is disabled.
+The Cargo package is agent-dispatcher and the public executable is dispatch. The installer also provides the delegist alias. Both expose the same commands and the Skill continues to invoke dispatch. See [distribution](distribution.md) for target binaries and runtime provisioning. Cargo publishing is disabled.

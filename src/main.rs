@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod doctor;
 mod events;
 
 use ErrorCode::*;
@@ -48,7 +49,8 @@ struct Reply {
     report: Option<String>,
 }
 type Res<T> = Result<T, ErrorCode>;
-const HELP: &str = "dispatch run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
+const ACPX_VERSION: &str = "0.23.0";
+const HELP: &str = "dispatch doctor\ndispatch run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
 const MAX_REPLY: usize = 384;
 
 #[derive(Clone, Copy, Serialize)]
@@ -59,7 +61,7 @@ enum Agent {
     OpenCode,
 }
 impl Agent {
-    fn launcher(self) -> &'static str {
+    const fn launcher(self) -> &'static str {
         match self {
             Self::Codex => "codex-acp",
             Self::Claude => "claude-agent-acp",
@@ -200,7 +202,10 @@ fn check_version(host: &Host, exe: &Path) -> Res<()> {
     let read = (&mut out).take(32).read_to_end(&mut version);
     drop(out);
     let status = child.wait().map_err(|_| BackendUnavailable)?;
-    if read.is_err() || !status.success() || version != b"0.23.0\n" {
+    if read.is_err()
+        || !status.success()
+        || version.strip_suffix(b"\n") != Some(ACPX_VERSION.as_bytes())
+    {
         return Err(UnsupportedVersion);
     }
     Ok(())
@@ -267,8 +272,20 @@ fn run(r: Request) -> Res<Reply> {
     .map_err(|_| ArtifactUnavailable)?;
     input.rewind().map_err(|_| ArtifactUnavailable)?;
     let (id, mut file) = artifact(&h.home)?;
-    let mut child = h
-        .command(&exe)
+    let mut command = h.command(&exe);
+    command.env("npm_config_offline", "true");
+    match r.agent {
+        Agent::Codex => {}
+        Agent::Claude => {
+            command.env("DISABLE_AUTOUPDATER", "1");
+        }
+        Agent::OpenCode => {
+            command
+                .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
+                .env("OPENCODE_DISABLE_DEFAULT_PLUGINS", "true");
+        }
+    }
+    let mut child = command
         .arg("--cwd")
         .arg(&r.cwd)
         .args([
@@ -333,6 +350,9 @@ fn main() -> ExitCode {
     {
         println!("{HELP}");
         return ExitCode::SUCCESS;
+    }
+    if args.as_ref().is_ok_and(|a| a == &["doctor"]) {
+        return doctor::run();
     }
     let reply = args
         .map_err(|_| InvalidRequest)

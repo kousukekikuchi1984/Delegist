@@ -2,7 +2,7 @@
 
 `dispatch` runs one coding-agent turn through acpx and returns one JSON receipt, capped at 384 bytes. Use it when the host needs to decide whether to verify work, inspect a failure, or investigate an uncertain outcome. A host that just needs a short answer can use the [minimal acpx skill](benchmarks/minimal-acpx/SKILL.md) directly.
 
-Build with stable Rust on macOS or Linux.
+Use the [versioned installer](docs/distribution.md) for prebuilt Linux and macOS binaries, or build with stable Rust. After installation, run `delegist doctor` to check the local runtime.
 
 ```sh
 cargo build --release --locked
