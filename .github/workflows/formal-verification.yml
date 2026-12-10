@@ -6,6 +6,8 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'Cargo.*'
+      - 'docs/architecture.md'
+      - 'docs/security.md'
       - '.github/workflows/formal-verification.yml'
   workflow_dispatch:
 permissions:

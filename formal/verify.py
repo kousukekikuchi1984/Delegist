@@ -30,7 +30,7 @@ def main() -> None:
             raise SystemExit(f"Proof bypass marker in {source.name}")
 
     print(run("lake", "env", "lean", "--run", "Vectors.lean").strip())
-    output = run("lake", "env", "lean", str(lifecycle.relative_to(ROOT)))
+    output = run("lake", "lean", str(lifecycle.relative_to(ROOT)))
     result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
     witnesses = output.count("Satisfying trace found")
     if result is None or witnesses != 5:
@@ -45,7 +45,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:
         mutant = Path(directory) / "Mutant.lean"
         mutant.write_text(original.replace(guard, "  require attempts = zero ∨ ¬ streamValid\n", 1))
-        output = run("lake", "env", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
+        output = run("lake", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
         if not re.search(r"Violation: safety_failure \(violates: singleTurn\)", output):
             raise SystemExit(output[-12000:])
         print(output[-5000:].strip())

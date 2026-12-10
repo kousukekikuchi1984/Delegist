@@ -193,12 +193,12 @@ sat trace [completedReceipt] {
   persistArtifact
   finalize
   emit
-  assert outcome = completed ∧ receipts = one
+  assert (outcome = completed ∧ receipts = one)
 }
 sat trace [failedReceipt] {
   rejectValidation
   emit
-  assert outcome = failed ∧ receipts = one
+  assert (outcome = failed ∧ receipts = one)
 }
 sat trace [unknownReceipt] {
   validate
@@ -210,12 +210,12 @@ sat trace [unknownReceipt] {
   persistArtifact
   finalize
   emit
-  assert outcome = unknown ∧ streamValid = false ∧ storage = saved ∧ receipts = one
+  assert (outcome = unknown ∧ streamValid = false ∧ storage = saved ∧ receipts = one)
 }
 sat trace [lostOutput] {
   rejectValidation
   loseOutput
-  assert phase = finalized ∧ ¬ outputWorks ∧ receipts = zero
+  assert (phase = finalized ∧ ¬ outputWorks ∧ receipts = zero)
 }
 
 end Execution
