@@ -1,6 +1,20 @@
 """Shared deterministic task workload. No network or agent credentials."""
 
 import json
+import signal
+
+EXPECTED = {
+    "short": ("completed", 0),
+    "tools": ("completed", 0),
+    "verbose": ("completed", 0),
+    "failed": ("failed", 1),
+    "terminated": ("unknown", -signal.SIGTERM),
+    "interrupted": ("unknown", 0),
+    "missing_terminal": ("unknown", 0),
+    "malformed_terminal": ("unknown", 0),
+    "timeout_after_write": ("unknown", 3),
+    "backend_lost": ("unknown", 1),
+}
 
 
 def event(**fields):
@@ -42,7 +56,9 @@ def frames(case):
                 },
             },
         )
-    if case != "failed":
+    if case == "failed":
+        yield event(id=1, error={"code": -32603, "message": "synthetic error"})
+    else:
         yield event(
             method="session/update",
             params={
@@ -53,10 +69,32 @@ def frames(case):
                 },
             },
         )
-        yield event(id=1, result={"stopReason": "end_turn"})
-    else:
-        yield event(id=1, error={"code": -32603, "message": "synthetic error"})
+        if case in (
+            "short",
+            "tools",
+            "verbose",
+            "terminated",
+            "interrupted",
+            "malformed_terminal",
+        ):
+            yield event(id=1, result={"stopReason": "end_turn"})
 
 
 def lines(frames):
     return "".join(json.dumps(f, separators=(",", ":")) + "\n" for f in frames)
+
+
+def upstream_stdout(case):
+    wire = lines(frames(case)).encode()
+    if case == "interrupted":
+        return wire[:-1]
+    if case == "malformed_terminal":
+        return wire.replace(
+            b'"stopReason":"end_turn"',
+            b'"stopReason":"refusal","stopReason":"end_turn"',
+        )
+    return wire
+
+
+def upstream_stderr(case):
+    return b"untrusted diagnostic\n" * 1024 if case == "verbose" else b""

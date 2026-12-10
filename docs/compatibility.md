@@ -50,6 +50,40 @@ One foreground smoke per agent ran on arm64 macOS with acpx 0.23.0 and Node 25.9
 
 No attempt was repeated. See [distribution](distribution.md) for platform-pinned builds and credential-free adapter checks. Native CI and the preflight command do not exercise provider inference.
 
+## Git object format and Codex Cloud
+
+Delegist uses Git's SHA-256 object format. If attaching Delegist during Codex Cloud Environment setup fails with `github_resolved_commit_invalid`, start a cloud task in **Default environment** without selecting a repository. If the task can reach GitHub, clone Delegist from inside the running task. This bypasses repository selection during provisioning. Track the provisioning issue at [openai/codex#65773](https://github.com/openai/codex/issues/65773). See the [Codex Cloud guide](https://learn.chatgpt.com/docs/environments/cloud-environments#start-a-task-in-codex-cloud).
+
+```sh
+git clone --branch main --single-branch https://github.com/kousukekikuchi1984/Delegist.git
+git -C Delegist rev-parse --show-object-format  # sha256
+```
+
+This workaround passed in Codex Cloud **Default environment** with no repository attached. Git 2.56.1 cloned commit `70e11cf` and reported `sha256`. The environment had no Rust toolchain. Installing Rust 1.90.0 inside the task let the release build and all 9 tests pass.
+
+Run the following from the directory that contains the `Delegist` clone. Rustup and Cargo state stay in the task workspace, and the PATH change applies only to this subshell. The task needs network access to the Rust distribution and crates.io.
+
+```sh
+(
+  set -eu
+  rust_dir=$(mktemp -d "$PWD/delegist-rust.XXXXXX")
+  export RUSTUP_HOME="$rust_dir/rustup" CARGO_HOME="$rust_dir/cargo"
+  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$rust_dir/rustup-init.sh"
+  sh "$rust_dir/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain 1.90.0
+  export PATH="$CARGO_HOME/bin:$PATH"
+  cd Delegist
+  cargo build --release --locked
+  cargo test --all-features --locked
+)
+```
+
+When initializing an empty repository that will fetch Delegist, specify `git init --object-format=sha256` before fetching. To make SHA-256 the default for all new repositories initialized by your Git user, run `git config --global init.defaultObjectFormat sha256`. Existing repositories retain their object format. An explicit `--object-format` or the `GIT_DEFAULT_HASH` environment variable overrides this default. See the [Git configuration reference](https://git-scm.com/docs/git-config#Documentation/git-config.txt-initdefaultObjectFormat).
+
+
+GitHub serves this SHA-256 repository, and GitHub Actions can check it out using the pinned checkout action. Git tools that assume SHA-1 IDs or initialize an empty SHA-1 checkout before fetching may fail. SHA-1 is more broadly interoperable with those tools. Delegist retains SHA-256 by owner choice.
+
+Changing the format would require a separate migration. First inventory branches, tags, signatures, PRs, Actions references, releases and external links. Back up and verify the original refs and objects. Then reconstruct the history in a new SHA-1 repository and verify its ref tips and file trees. Plan how to redirect or rebuild hosted metadata. Keep the original remote as a rollback and for historical links. Object IDs change, and neither signatures nor platform-managed metadata can be assumed to survive export and import. Release checksums remain SHA-256. Any such change requires owner authorization.
+
 ## Licensing and packaging
 
 MIT is proposed, pending owner approval and attribution. The three direct Rust dependencies declare MIT OR Apache-2.0. acpx is an external MIT-licensed executable. Agent CLIs, adapters and providers have separate terms and are not bundled. Review locked transitive dependency notices before distributing binaries. The current LICENSE file records the proposal only.
