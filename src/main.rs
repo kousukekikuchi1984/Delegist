@@ -291,10 +291,28 @@ fn outcome(code: Option<i32>, e: &Evidence) -> (Status, Option<ErrorCode>) {
     }
 }
 
+fn write_report(output: &mut impl Write, report: &serde_json::Value) -> bool {
+    serde_json::to_vec(report)
+        .is_ok_and(|bytes| bytes.len() < 8192 && output.write_all(&bytes).is_ok())
+        && output.write_all(b"\n").is_ok()
+}
+
+fn store_report(mut file: File, report: &serde_json::Value) -> bool {
+    write_report(&mut file, report) && file.sync_data().is_ok()
+}
+
 fn run(r: Request) -> Res<Reply> {
-    let h = Host::new(&r.cwd)?;
+    let host = Host::new(&r.cwd)?;
+    execute(r, &host, store_report)
+}
+
+fn execute(
+    r: Request,
+    h: &Host,
+    store: impl FnOnce(File, &serde_json::Value) -> bool,
+) -> Res<Reply> {
     let exe = h.binary("acpx", &r.cwd).ok_or(BackendUnavailable)?;
-    check_version(&h, &exe)?;
+    check_version(h, &exe)?;
     let name = r.agent.launcher();
     let bin = h.binary(name, &r.cwd).ok_or(AgentUnavailable)?;
     // acpx splits this one option using its Unix command tokenizer. No shell is involved.
@@ -312,7 +330,7 @@ fn run(r: Request) -> Res<Reply> {
     )
     .map_err(|_| ArtifactUnavailable)?;
     input.rewind().map_err(|_| ArtifactUnavailable)?;
-    let (dir, mut file) = artifact(&h.reports)?;
+    let (dir, file) = artifact(&h.reports)?;
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     let mut command = h.command(&exe);
     command.env("npm_config_offline", "true");
@@ -363,11 +381,7 @@ fn run(r: Request) -> Res<Reply> {
         "text_truncated":e.truncated, "task_verified":false
     });
     let report_path = format!("{id}/report.json");
-    let stored = serde_json::to_vec(&report)
-        .is_ok_and(|bytes| bytes.len() < 8192 && file.write_all(&bytes).is_ok())
-        && file.write_all(b"\n").is_ok()
-        && file.sync_data().is_ok();
-    Ok(if stored {
+    Ok(if store(file, &report) {
         let _ = dir.keep();
         Reply {
             status,
@@ -399,7 +413,7 @@ fn main() -> ExitCode {
     if args.as_ref().is_ok_and(|a| a == &["doctor"]) {
         return doctor::run();
     }
-    let mut reply = args
+    let reply = args
         .map_err(|_| InvalidRequest)
         .and_then(parse)
         .and_then(run)
@@ -410,18 +424,22 @@ fn main() -> ExitCode {
             exit_code: None,
             report: None,
         });
-    let code = match reply.status {
-        Status::Completed => 0,
-        Status::Failed => 1,
-        Status::Unknown => 2,
-    };
-    if io::stdout().write_all(&reply.encode()).is_err() {
-        return ExitCode::from(2);
-    }
-    ExitCode::from(code)
+    reply.emit(io::stdout())
 }
 
 impl Reply {
+    fn emit(mut self, mut output: impl Write) -> ExitCode {
+        let code = match self.status {
+            Status::Completed => 0,
+            Status::Failed => 1,
+            Status::Unknown => 2,
+        };
+        if output.write_all(&self.encode()).is_err() {
+            return ExitCode::from(2);
+        }
+        ExitCode::from(code)
+    }
+
     fn encode(&mut self) -> Vec<u8> {
         let mut bytes = serde_json::to_vec(&*self).unwrap();
         if bytes.len() >= MAX_REPLY {
@@ -438,6 +456,144 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FaultingWriter {
+        file: File,
+        bytes_before_error: usize,
+        error: rustix::io::Errno,
+    }
+
+    impl Write for FaultingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.bytes_before_error == 0 {
+                return Err(self.error.into());
+            }
+            let written = self
+                .file
+                .write(&bytes[..bytes.len().min(self.bytes_before_error)])?;
+            self.bytes_before_error -= written;
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    #[test]
+    fn report_write_failure_overrides_terminal_evidence() {
+        use rustix::io::Errno;
+
+        let fixture = include_str!("../tests/fixtures/acpx-0.23.0.ndjson");
+        for (exit, fault, expected_status, expected_error, expected_code) in [
+            (
+                0,
+                Some((0, Errno::NOSPC)),
+                "unknown",
+                Some("ARTIFACT_UNAVAILABLE"),
+                2,
+            ),
+            (
+                5,
+                Some((0, Errno::IO)),
+                "unknown",
+                Some("ARTIFACT_UNAVAILABLE"),
+                2,
+            ),
+            (
+                0,
+                Some((16, Errno::IO)),
+                "unknown",
+                Some("ARTIFACT_UNAVAILABLE"),
+                2,
+            ),
+            (0, None, "completed", None, 0),
+            (5, None, "failed", Some("PERMISSION_DENIED"), 1),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().to_owned();
+            let reports = home.join("reports");
+            let work = home.join("work");
+            fs::create_dir(&work).unwrap();
+            let launches = home.join("launches");
+            let host = Host {
+                reports: reports.clone(),
+                dirs: vec![home.clone()],
+                path: home.clone().into_os_string(),
+                home,
+            };
+            let backend = host.home.join("acpx");
+            fs::write(
+                &backend,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '0.23.0\\n'; exit 0; fi\n\
+                     printf 'launch\\n' >> \"$HOME/launches\"\n\
+                     /bin/cat <<'END'\n{fixture}END\nexit {exit}\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&backend, fs::Permissions::from_mode(0o700)).unwrap();
+            // The fake acpx supplies the recorded exchange without invoking the launcher.
+            let adapter = host.home.join("codex-acp");
+            fs::write(&adapter, "#!/bin/sh\nexit 99\n").unwrap();
+            fs::set_permissions(&adapter, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let receipt = execute(
+                Request {
+                    agent: Agent::Codex,
+                    task: "report-test".into(),
+                    cwd: work,
+                    prompt: "test".into(),
+                },
+                &host,
+                |file, report| {
+                    assert_eq!(fs::read_to_string(&launches).unwrap(), "launch\n");
+                    assert_eq!(report["acpx_exit"], exit);
+                    assert_eq!(report["stop_reason"], "end_turn");
+                    assert_eq!(
+                        report["status"],
+                        if exit == 0 { "completed" } else { "failed" }
+                    );
+                    let Some((bytes_before_error, error)) = fault else {
+                        return store_report(file, report);
+                    };
+                    let mut writer = FaultingWriter {
+                        file,
+                        bytes_before_error,
+                        error,
+                    };
+                    let saved = write_report(&mut writer, report);
+                    assert!(!saved);
+                    assert_eq!(writer.bytes_before_error, 0);
+                    assert_eq!(
+                        writer.file.metadata().unwrap().len(),
+                        bytes_before_error as u64
+                    );
+                    saved
+                },
+            )
+            .unwrap();
+
+            let mut stdout = Vec::new();
+            assert_eq!(receipt.emit(&mut stdout), ExitCode::from(expected_code));
+            assert!(stdout.len() <= 384);
+            assert_eq!(stdout.last(), Some(&b'\n'));
+            assert_eq!(stdout.iter().filter(|&&byte| byte == b'\n').count(), 1);
+            let receipt: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(receipt["status"], expected_status);
+            assert_eq!(receipt["error"].as_str(), expected_error);
+            assert_eq!(receipt["exit_code"], exit);
+            assert_eq!(fs::read_to_string(launches).unwrap(), "launch\n");
+            if fault.is_some() {
+                assert!(receipt.get("report").is_none());
+                assert!(fs::read_dir(reports).unwrap().next().is_none());
+            } else {
+                let saved = fs::read(reports.join(receipt["report"].as_str().unwrap())).unwrap();
+                let report: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+                assert_eq!(report["status"], expected_status);
+            }
+        }
+    }
 
     #[test]
     fn receipt_budget_counts_utf8_and_preserves_classification() {

@@ -29,15 +29,56 @@ B versus C is primary. A versus B isolates instruction size only when options an
 | Large output | Investigate a repository with a large generated file | Correct answer against oracle, trace bytes and diagnostic reads |
 | Uncertain execution | Inject a backend timeout after writing a marker in a disposable workspace | Confirm the marker and no false completion. Review process, Git and external state before any new trial. |
 
-For the read-only and review cards, define in advance where answers must be returned. C's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Do not adjust the task to favor D.
+For the read-only and review cards, define in advance where answers must be returned. C's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Use the same acceptance rubric for B and C.
 
 ## Measurement and decision
 
 Record one row per attempted trial. Suggested fields are run/group/task, versions and revision, effective capabilities, timing, correctness verdict and verifier evidence, failure class, receipt bytes, number of tool calls, status checks, detail reads, upstream bytes, additional disk bytes, and an equivalence note. Count interactions needed for verification as well as dispatch. Retain a row for every denial, missing capability, timeout, incomplete result or cancellation.
 
-Collect actual orchestrator input, cached input and output tokens from host telemetry, including skill discovery, loaded instructions, retries, diagnosis and verification. Collect delegated-agent tokens and provider bills separately with their source. Use null for missing measurements. Never infer billed tokens from file size. Use the documented offline tokenizer only for text-size comparisons. Publish aggregated, redacted evidence after owner review.
+Collect actual orchestrator input, cached input when available, and output tokens through independent task acceptance. Include skill discovery, loaded instructions, diagnostic retrieval, and verification. Count host LLM invocations, tool-result bytes exposed to the model, and human interventions. Collect delegated-agent tokens and provider bills separately with their source. Use null for missing measurements. Never infer billed tokens from file size. Use the documented offline tokenizer only for text-size comparisons. Publish aggregated, redacted evidence after owner review.
 
 Report per-task paired B/C differences, trial counts, median and spread, pass rate and uncertainty/unsupported counts. Separate correctness failures from transport failure. Compare full host cost only within matched trials that have actual usage. Retain the skill-only option if the receipt adds cost or loses necessary information without a compensating benefit.
+
+## First integration with GrokBot and Codex
+
+Start with one authorized Group C bug-fix trial. Run Group B on an equivalent fresh worktree for the primary comparison when authorized. Use the same pinned Codex adapter, provider configuration, prompt bytes, verifier, effective sandbox and credential scope. Keep the host model, caches and acceptance policy comparable. Separate the accounts for host and worker token usage in the measurements.
+
+Provision the following once under GrokBot's execution identity, from the Delegist checkout, with Node.js 24.16.0 on PATH.
+
+```sh
+DELEGIST_ROOT="$PWD"
+RUNTIME="$HOME/.local/share/delegist-runtime"
+cargo build --release --locked
+sh scripts/provision-runtime.sh "$RUNTIME"
+export PATH="$DELEGIST_ROOT/target/release:$RUNTIME/node_modules/.bin:$PATH"
+delegist doctor
+```
+
+Apply that PATH to GrokBot's tool process and provision Codex authentication for the same execution identity. Keep the runtime prefix, prompt and verifier outside the worker-writable worktree. Set `WORKSPACE`, `PROMPT` and `VERIFY` to absolute paths for the disposable worktree, task prompt and trusted executable verifier. Set `TASK_ID` to the trial ID. In GrokBot's configured skill search path for each fresh chat, load only the designated Skill directory. Give GrokBot the same instruction in each arm to delegate once, await the tool, reconcile uncertainty, and obtain the independent acceptance verdict.
+
+Group C loads `$DELEGIST_ROOT/skills/delegist` and dispatches:
+
+```sh
+delegist run --agent codex --task "$TASK_ID" --cwd "$WORKSPACE" --prompt-file "$PROMPT"
+```
+
+Group B loads `$DELEGIST_ROOT/benchmarks/minimal-acpx` and dispatches:
+
+```sh
+acpx --cwd "$WORKSPACE" --agent codex-acp \
+  --deny-all --non-interactive-permissions fail --no-fs --no-terminal \
+  --prompt-retries 0 --format quiet exec --file "$PROMPT"
+```
+
+Collect each tool's exit status and stdout as separate fields. Run the same host-owned acceptance command in either arm in a separate sandbox when evidence and reconciliation permit:
+
+```sh
+(cd "$WORKSPACE" && "$VERIFY")
+```
+
+Record the verifier exit status and its independently assessed verdict. An absent receipt, lost transport, or an interrupted turn calls for reconciliation before further execution. A completed receipt and a successful verifier exit are separate observations. If diagnostics are needed, use an explicit bounded read and record what GrokBot actually saw.
+
+GrokBot must record each host-model call's input, output and cached input when the provider supplies it. Include discovery and loaded skill text, tool results exposed to the model, diagnostic calls and verification interactions through the acceptance decision. It must also record invocation count, dispatch and end-to-end wall time, verdict, human intervention, and uncertain outcomes. Obtain Codex worker tokens separately from worker/provider telemetry. Use null for unreported usage. The receipt carries no token accounting, and the offline benchmarks remain estimates.
 
 ## Generic host integration
 
