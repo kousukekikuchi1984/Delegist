@@ -9,18 +9,19 @@ on:
       - 'docs/architecture.md'
       - 'docs/security.md'
       - '.github/workflows/formal-verification.yml'
+  # Always report the formal check on pull requests.
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   verify:
-    if: >-
-      github.actor_id == '8690845' &&
-      github.triggering_actor == 'kousukekikuchi1984'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6.0.3
+        with:
+          persist-credentials: false
       - name: Install pinned Lean and Veil build prerequisites
         run: |
           expected=leanprover/lean4:v4.35.0

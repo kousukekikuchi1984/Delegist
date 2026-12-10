@@ -177,13 +177,19 @@ fn preflight_errors() {
 #[test]
 fn config_and_artifact_links_fail_closed() {
     let h = Host::new();
-    h.backend("0.23.0", "exit 99");
+    h.backend("0.23.0", "printf launched > \"$HOME/launched\"; exit 99");
     symlink(h.work.join("missing"), h.work.join(".acpxrc.json")).unwrap();
     assert_eq!(h.call(&h.args(), "x").1["error"], "UNSAFE_CONFIGURATION");
     fs::remove_file(h.work.join(".acpxrc.json")).unwrap();
     fs::create_dir_all(h.report_root().parent().unwrap()).unwrap();
     symlink(&h.work, h.report_root()).unwrap();
-    assert_eq!(h.call(&h.args(), "x").1["error"], "ARTIFACT_UNAVAILABLE");
+    let (code, receipt) = h.call(&h.args(), "x");
+    assert_eq!(code, 1);
+    assert_eq!(
+        receipt,
+        serde_json::json!({"status": "failed", "error": "ARTIFACT_UNAVAILABLE"})
+    );
+    assert!(!h.home.join("launched").exists());
 }
 #[test]
 fn uncertain_and_failed_turns() {

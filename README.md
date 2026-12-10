@@ -4,7 +4,9 @@ Delegist gives AI orchestrators a deterministic way to run one coding-agent turn
 
 ## Why use Delegist?
 
-acpx connects to ACP-compatible agents and exposes their output. Quiet mode is useful when the host wants a short answer. Delegist uses acpx to run the agent and gives the host a small, stable result that distinguishes `completed`, `failed`, and `unknown`. The host owns task acceptance, isolation, scheduling, and retry decisions.
+Delegist gives an orchestrator a bounded, machine-readable result that distinguishes `completed`, `failed`, and `unknown`. Completion calls for independent task acceptance. Failed turns can leave side effects, and unknown outcomes require reconciliation before the host considers another execution.
+
+Delegist uses acpx to communicate with ACP-compatible coding agents and keeps raw agent output outside the orchestrator's default context. The host owns isolation, acceptance, and retry decisions.
 
 ## Quick start
 
