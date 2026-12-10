@@ -27,6 +27,24 @@ git clone --branch main --single-branch https://github.com/kousukekikuchi1984/De
 git -C Delegist rev-parse --show-object-format  # sha256
 ```
 
+This workaround passed in Codex Cloud **Default environment** with no repository attached. Git 2.56.1 cloned commit `70e11cf` and reported `sha256`. The environment had no Rust toolchain. Installing Rust 1.90.0 inside the task let the release build and all 9 tests pass.
+
+Run the following from the directory that contains the `Delegist` clone. Rustup and Cargo state stay in the task workspace, and the PATH change applies only to this subshell. The task needs network access to the Rust distribution and crates.io.
+
+```sh
+(
+  set -eu
+  rust_dir=$(mktemp -d "$PWD/delegist-rust.XXXXXX")
+  export RUSTUP_HOME="$rust_dir/rustup" CARGO_HOME="$rust_dir/cargo"
+  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$rust_dir/rustup-init.sh"
+  sh "$rust_dir/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain 1.90.0
+  export PATH="$CARGO_HOME/bin:$PATH"
+  cd Delegist
+  cargo build --release --locked
+  cargo test --all-features --locked
+)
+```
+
 When initializing an empty repository that will fetch Delegist, specify `git init --object-format=sha256` before fetching. To make SHA-256 the default for all new repositories initialized by your Git user, run `git config --global init.defaultObjectFormat sha256`. Existing repositories retain their object format. An explicit `--object-format` or the `GIT_DEFAULT_HASH` environment variable overrides this default. See the [Git configuration reference](https://git-scm.com/docs/git-config#Documentation/git-config.txt-initdefaultObjectFormat).
 
 - [Contract and lifecycle](docs/architecture.md) · [Security boundary](docs/security.md)
