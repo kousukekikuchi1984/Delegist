@@ -39,7 +39,7 @@ Median wall time in milliseconds, measured with a monotonic clock around process
 | Verbose | 40.33 | 41.48 | 40.17 | 88.96 | 47.48 |
 | Failure | 40.31 | 40.73 | 40.53 | 80.62 | 39.89 |
 
-Median dispatch --help startup was 4.35 ms. The D-minus-B column measures the incremental end-to-end processing cost and includes the probe. It does not isolate parser CPU or predict real acpx latency. Per-invocation peak RSS readings for D ranged from 16,736 to 17,088 KiB across scenario maxima. The harness uses wait4 child resource accounting; the kernel may include descendants. These figures are unsuitable as measurements of the Rust heap alone.
+Median delegist --help startup was 4.35 ms. The D-minus-B column measures the incremental end-to-end processing cost and includes the probe. It does not isolate parser CPU or predict real acpx latency. Per-invocation peak RSS readings for D ranged from 16,736 to 17,088 KiB across scenario maxima. The harness uses wait4 child resource accounting; the kernel may include descendants. These figures are unsuitable as measurements of the Rust heap alone.
 
 ## Reproduce
 

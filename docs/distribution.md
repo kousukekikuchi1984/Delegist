@@ -1,6 +1,6 @@
 # Distribution
 
-Delegist packages the same `dispatch` executable and Agent Skill for four targets. The installer adds `delegist` as a local alias so both `delegist doctor` and `dispatch doctor` work.
+Delegist packages the same `delegist` executable and Agent Skill for four targets. The installer installs a standalone executable named `delegist`. An older `dispatch` installation can be removed separately after verifying the new executable on PATH.
 
 | OS | CPU | Rust release target | Native CI runner |
 |---|---|---|---|
@@ -27,7 +27,7 @@ For local packaging, use the same script with an already built native or cross-c
 
 ```sh
 sh scripts/package-release.sh v0.1.0 aarch64-apple-darwin \
-  target/aarch64-apple-darwin/release/dispatch dist
+  target/aarch64-apple-darwin/release/delegist dist
 ```
 
 ## Runtime provisioning and containers
@@ -47,6 +47,6 @@ The two Linux dispatcher builds use static musl and CI runs them in restricted A
 ## What the checks establish
 
 - A cross-build and binary header check establish the target format. Native CI also executes the binary, tests the installation and runs the Rust contract tests and Python fixtures.
-- CI starts each pinned real ACP adapter with an isolated HOME and sends only `initialize`. It checks the bundled Codex and Claude binaries separately. A separate fixture drives real acpx through `dispatch` and checks ACP permission denial.
-- `delegist doctor` prints platform, version-probe and policy information as JSON. Exit 0 means its local pinned version probes passed. Exit 1 means a dependency differs, could not be checked or is unavailable, or the environment failed validation. From a source build the equivalent command is `dispatch doctor`. Run it from the proposed workspace, as it uses the dispatcher's working-directory and PATH checks.
+- CI starts each pinned real ACP adapter with an isolated HOME and sends only `initialize`. It checks the bundled Codex and Claude binaries separately. A separate fixture drives real acpx through `delegist` and checks ACP permission denial.
+- `delegist doctor` prints platform, version-probe and policy information as JSON. Exit 0 means its local pinned version probes passed. Exit 1 means a dependency differs, could not be checked or is unavailable, or the environment failed validation. Run it from the proposed workspace, as it uses the dispatcher's working-directory and PATH checks.
 - Neither the version probes nor the credential-free CI send prompts. Authentication, actual model replies, provider behavior and OS-level sandbox enforcement require separate checks. A live-agent outcome applies only to the recorded platform and dependency versions.

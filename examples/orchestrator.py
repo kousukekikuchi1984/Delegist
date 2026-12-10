@@ -11,6 +11,15 @@ import sys
 import stat
 
 
+def artifact_root(home, xdg_data_home=None):
+    if sys.platform == "darwin":
+        return home / "Library/Application Support/delegist"
+    base = Path(xdg_data_home) if xdg_data_home else None
+    if base is None or not base.is_absolute():
+        base = home / ".local/share"
+    return base / "delegist"
+
+
 def report_metadata(root, ident):
     directory = root / ident
     if root.is_symlink() or directory.is_symlink():
@@ -47,7 +56,7 @@ def report_metadata(root, ident):
 async def run(a):
     # The host can service other tasks while the OS delivers process completion.
     child = await asyncio.create_subprocess_exec(
-        a.dispatch,
+        a.delegist,
         "run",
         "--task",
         a.task,
@@ -92,7 +101,9 @@ async def run(a):
         return 2
     if a.diagnostics and "report" in reply:
         try:
-            metadata = report_metadata(Path.home() / ".agent-dispatcher", ident)
+            metadata = report_metadata(
+                artifact_root(Path.home(), os.environ.get("XDG_DATA_HOME")), ident
+            )
         except (OSError, KeyError, TypeError, ValueError):
             metadata = {"error": "UNREADABLE_REPORT"}
         print(json.dumps(metadata), file=sys.stderr)
@@ -119,7 +130,7 @@ async def run(a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--dispatch", default="dispatch")
+    p.add_argument("--delegist", default="delegist")
     p.add_argument("--agent", required=True, choices=["codex", "claude", "opencode"])
     p.add_argument("--task", required=True)
     p.add_argument("--cwd", required=True, type=Path)

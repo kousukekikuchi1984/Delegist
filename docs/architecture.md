@@ -33,9 +33,11 @@ A dropped dispatcher process or broken stdout can leave **no receipt**. Map that
 | INCOMPLETE_TURN | Agent returned max_tokens, max_turn_requests or refusal |
 | EXECUTION_STATE_UNAVAILABLE | Evidence was insufficient to classify the turn |
 
-## What leaves the stream
+## Reports
 
 Rust drains stdout incrementally. The maximum NDJSON line is 1 MiB before its newline. A broken frame invalidates the stream and remaining bytes are drained. IDs are scoped to this foreground exchange. acpx JSON lacks direction metadata, so a request overlapping the prompt ID invalidates the stream, including a request still pending at prompt admission. Repeated envelope fields and repeated terminal fields are invalid. Notification text that happens to contain success markers has no effect. Only a known ACP stop reason can finish a prompt. This is a narrow parser for a pinned producer, not a full ACP validator.
+
+Report paths in receipts are relative to the platform data directory. On Linux, use `$XDG_DATA_HOME/delegist` when XDG_DATA_HOME is absolute, otherwise `$HOME/.local/share/delegist`. On macOS, use `$HOME/Library/Application Support/delegist`. Read a report only when needed. The [reference host](../examples/orchestrator.py) validates the relative reference, reads at most 8 KiB, and prints selected metadata on request.
 
 Each bounded report (maximum 8 KiB) stores the agent/task, acpx exit, stop reason, byte/event counts, stream validity, and up to 1,024 UTF-8 bytes of assistant text chunks in arrival order for the observed session. This prefix can include intermediate assistant text. It is not a summary, a claim of completion, or proof of correctness. `text_truncated` indicates a dropped suffix of accepted text. No raw transcript, thoughts, tool outputs, stderr or prompt file is archived by Rust. The agent can still quote sensitive material in its own text. Retrieve it explicitly. `task_verified` is always false. An independent host verifier can store its own verdict.
 
@@ -47,4 +49,6 @@ The [upstream process lifecycle](https://github.com/openclaw/acpx/blob/v0.23.0/d
 
 ## Naming and distribution
 
-The Cargo package is agent-dispatcher and the public executable is dispatch. The installer also provides the delegist alias. Both expose the same commands and the Skill continues to invoke dispatch. See [distribution](distribution.md) for target binaries and runtime provisioning. Cargo publishing is disabled.
+The Cargo package, executable and Agent Skill use the name delegist. See [distribution](distribution.md) for build targets and provisioning. Cargo publishing is disabled.
+
+Reports from pre-release builds remain readable manually at `$HOME/.agent-dispatcher`. Delegist leaves that directory in place. Keep the old root when interpreting its receipts. If consolidating archives, copy the old root to a separate private archive, verify the copy, and keep it separate from the active runtime data directory.

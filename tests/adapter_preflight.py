@@ -13,9 +13,9 @@ import tempfile
 import time
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--dispatch", type=Path, required=True)
+parser.add_argument("--delegist", type=Path, required=True)
 args = parser.parse_args()
-binary = args.dispatch.resolve(strict=True)
+binary = args.delegist.resolve(strict=True)
 
 with tempfile.TemporaryDirectory() as directory:
     base = Path(directory)

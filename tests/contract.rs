@@ -36,6 +36,13 @@ impl Host {
             work,
         }
     }
+    fn report_root(&self) -> PathBuf {
+        self.home.join(if cfg!(target_os = "macos") {
+            "Library/Application Support/delegist"
+        } else {
+            ".local/share/delegist"
+        })
+    }
     fn backend(&self, ver: &str, body: &str) {
         executable(
             &self.bin.join("acpx"),
@@ -56,7 +63,7 @@ impl Host {
         ]
     }
     fn call(&self, args: &[&str], input: &str) -> (i32, Value) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_dispatch"))
+        let mut c = Command::new(env!("CARGO_BIN_EXE_delegist"))
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -129,10 +136,7 @@ fn argv_and_private_artifact() {
         );
         let sent: Value = serde_json::from_slice(&fs::read(h.home.join("input")).unwrap()).unwrap();
         assert_eq!(sent[0]["text"], "[$HOME]; --approve-all");
-        let path = h
-            .home
-            .join(".agent-dispatcher")
-            .join(v["report"].as_str().unwrap());
+        let path = h.report_root().join(v["report"].as_str().unwrap());
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -175,7 +179,8 @@ fn config_and_artifact_links_fail_closed() {
     symlink(h.work.join("missing"), h.work.join(".acpxrc.json")).unwrap();
     assert_eq!(h.call(&h.args(), "x").1["error"], "UNSAFE_CONFIGURATION");
     fs::remove_file(h.work.join(".acpxrc.json")).unwrap();
-    symlink(&h.work, h.home.join(".agent-dispatcher")).unwrap();
+    fs::create_dir_all(h.report_root().parent().unwrap()).unwrap();
+    symlink(&h.work, h.report_root()).unwrap();
     assert_eq!(h.call(&h.args(), "x").1["error"], "ARTIFACT_UNAVAILABLE");
 }
 #[test]
@@ -207,7 +212,7 @@ fn uncertain_and_failed_turns() {
 fn doctor_checks_only_versions() {
     let host = Host::new();
     let diagnose = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_dispatch"))
+        let output = Command::new(env!("CARGO_BIN_EXE_delegist"))
             .arg("doctor")
             .current_dir(&host.work)
             .env_clear()
@@ -267,12 +272,7 @@ fn failed_spawn_discards_the_empty_report() {
     executable(&h.bin.join("acpx"), "/bin/rm \"$0\"\nprintf '0.23.0\\n'");
     let (_, receipt) = h.call(&h.args(), "request");
     assert_eq!(receipt["error"], "BACKEND_UNAVAILABLE");
-    assert!(
-        fs::read_dir(h.home.join(".agent-dispatcher"))
-            .unwrap()
-            .next()
-            .is_none()
-    );
+    assert!(fs::read_dir(h.report_root()).unwrap().next().is_none());
 }
 
 #[test]
@@ -298,4 +298,45 @@ fn duplicate_protocol_result_cannot_complete_even_on_exit_zero() {
     let (code, receipt) = h.call(&h.args(), "request");
     assert_eq!(code, 2);
     assert_eq!(receipt["status"], "unknown");
+}
+
+#[test]
+fn reports_cannot_resolve_into_the_workspace() {
+    let h = Host::new();
+    let base = h.report_root();
+    let parent = base.parent().unwrap();
+    fs::create_dir_all(parent.parent().unwrap()).unwrap();
+    symlink(&h.work, parent).unwrap();
+    let (_, receipt) = h.call(&h.args(), "request");
+    assert_eq!(receipt["error"], "UNSAFE_CONFIGURATION");
+    assert!(!h.work.join("delegist").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_artifacts_respect_absolute_xdg_data_home() {
+    let h = Host::new();
+    h.backend("0.23.0", &format!("/bin/cat <<'END'\n{SAMPLE}END"));
+    let data = h.home.join("explicit xdg data");
+    let output = Command::new(env!("CARGO_BIN_EXE_delegist"))
+        .args(h.args())
+        .env_clear()
+        .env("HOME", &h.home)
+        .env("PATH", &h.bin)
+        .env("XDG_DATA_HOME", &data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = output;
+    output.stdin.take().unwrap().write_all(b"request").unwrap();
+    let output = output.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        data.join("delegist")
+            .join(answer["report"].as_str().unwrap())
+            .is_file()
+    );
+    assert!(!h.report_root().exists());
 }

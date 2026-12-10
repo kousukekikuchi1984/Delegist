@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "examples"))
+from orchestrator import artifact_root
 
 
 def main():
@@ -20,7 +22,7 @@ def main():
         required=True,
         help="Actual Node executable, not a version-manager shim",
     )
-    p.add_argument("--dispatch", type=Path, default=ROOT / "target/release/dispatch")
+    p.add_argument("--delegist", type=Path, default=ROOT / "target/release/delegist")
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
@@ -40,7 +42,7 @@ def main():
         for agent in ("codex", "claude", "opencode"):
             r = subprocess.run(
                 [
-                    a.dispatch.resolve(),
+                    a.delegist.resolve(),
                     "run",
                     "--agent",
                     agent,
@@ -58,7 +60,7 @@ def main():
             receipt = json.loads(r.stdout)
             assert r.returncode == 0 and receipt["status"] == "completed", receipt
             artifact = json.loads(
-                (home / ".agent-dispatcher" / receipt["report"]).read_bytes()
+                (artifact_root(home) / receipt["report"]).read_bytes()
             )
             assert (
                 artifact["stop_reason"] == "end_turn"
@@ -68,7 +70,7 @@ def main():
         prompt.write_text("Request permission.")
         r = subprocess.run(
             [
-                a.dispatch.resolve(),
+                a.delegist.resolve(),
                 "run",
                 "--agent",
                 "codex",
