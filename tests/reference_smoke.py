@@ -1,0 +1,57 @@
+"""Check the reference host with fake acpx, including a verifier that rejects completed work."""
+
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as td:
+    base = Path(td).resolve()
+    home, work, bin = (base / n for n in ("home", "work", "bin"))
+    for path in (home, work, bin):
+        path.mkdir()
+    for name in ("acpx", "codex-acp"):
+        (bin / name).symlink_to(ROOT / "tests/fixtures/fake-cli")
+    (bin / "python3").symlink_to(sys.executable)
+    (base / "prompt").write_text("short")
+    verifier = base / "verify"
+    verifier.write_text("#!/bin/sh\n[ -f verified-output ]\n")
+    verifier.chmod(0o700)
+    args = [
+        sys.executable,
+        ROOT / "examples/orchestrator.py",
+        "--dispatch",
+        ROOT / "target/release/dispatch",
+        "--agent",
+        "codex",
+        "--task",
+        "demo",
+        "--cwd",
+        work,
+        "--prompt",
+        base / "prompt",
+        "--verify",
+        verifier,
+        "--diagnostics",
+    ]
+    env = {"HOME": str(home), "PATH": str(bin)}
+    for rc in (1, 0):
+        if rc == 0:
+            (work / "verified-output").write_text("prearranged fixture")
+        r = subprocess.run(args, env=env, capture_output=True, timeout=20)
+        v = json.loads(r.stdout)
+        assert r.returncode == rc and v["verified"] == (rc == 0)
+        assert json.loads(r.stderr)["stop_reason"] == "end_turn"
+    (base / "prompt").write_text("failed")
+    r = subprocess.run(args, env=env, capture_output=True, timeout=20)
+    assert r.returncode == 1 and json.loads(r.stdout)["error"] == "AGENT_ERROR"
+    broken = base / "broken"
+    broken.write_text("""#!/bin/sh
+echo '{"status":"completed"}'
+""")
+    broken.chmod(0o700)
+    args[3] = broken
+    r = subprocess.run(args, env=env, capture_output=True, timeout=20)
+    assert r.returncode == 2 and json.loads(r.stdout)["status"] == "unknown"
+    print(
+        "Reference host passed acceptance, rejection, failure and malformed receipt checks."
+    )

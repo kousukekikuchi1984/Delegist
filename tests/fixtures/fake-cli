@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""Offline transport replay for benchmark groups A through D."""
+
+import json, os, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scenarios import frames, answer, lines
+
+if sys.argv[1:] == ["--version"]:
+    print("0.23.0")
+    raise SystemExit
+payload = sys.stdin.read().strip()
+case = json.loads(payload)[0]["text"] if payload.startswith("[") else payload
+if case not in ("short", "tools", "verbose", "failed"):
+    sys.exit(2)
+if Path(sys.argv[0]).name == "codex":
+    # Plain final-answer mode of the native CLI. Diagnostics stay off stdout.
+    if case != "failed":
+        print(answer(case))
+elif "quiet" in sys.argv:
+    if case != "failed":
+        print(answer(case))
+else:
+    sys.stdout.write(lines(frames(case)))
+sys.exit(1 if case == "failed" else 0)

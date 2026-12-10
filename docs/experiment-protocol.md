@@ -1,0 +1,55 @@
+# Measuring a real orchestrator
+
+The offline benchmark measures bytes that a host might load. This experiment measures what one chosen host actually loads and whether it completes the engineering work. Run it only after the operator authorizes the provider, model, spending limit and number of trials. No real orchestrator or provider run is included in the fixture results.
+
+## Prepare matched trials
+
+1. Use an openly licensed test repository at a recorded commit. Prepare one clean, equivalent worktree per task, group and repetition. Keep prompts, hidden acceptance checks and the verifier outside agent-writable paths. Allocate workspaces and enforce quotas in the host.
+2. Freeze native CLI, adapter, acpx, dispatcher, OS, provider, orchestrator model, delegated model, cache strategy, credential scope and permission settings. Use the same effective OS sandbox, initial files, tool access and prompt bytes wherever possible. Do not weaken protections to obtain parity. Record unsupported model selection, native permission differences and unknown identities. Exclude confounded comparisons from causal claims while retaining the trials.
+3. Start a fresh chat/session per independent trial, expose only the designated skill, and randomize group order within task and repetition. Predeclare at least three repetitions if budget allows. Keep warm-cache and cold-cache trials separate. Record the order, seed, task, fixture hash and time limit. Use the same policy for failures and never automatically retry interrupted work.
+4. Give the host the same high-level instruction to delegate once and independently check the result. Let the host use a completion notification or one foreground wait. Preserve natural host behavior for a separate observational arm if it chooses to poll or read logs. Record all such reads and tool calls.
+
+| Group | Configuration |
+|---|---|
+| A | Official noninteractive CLI for the selected agent. Examples include Codex exec reading stdin, Claude print mode reading stdin, and OpenCode run with a prepared prompt argument. Use direct argv and record native output mode. Record any prompt-on-argv exposure or model/permission difference. |
+| B | Released acpx 0.23.0 and its bundled acpx skill. Record the mode selected. Predeclare a quiet-mode sensitivity trial alongside the structured-output comparison. |
+| C | The minimal-acpx skill under benchmarks. Call the same local adapter through acpx, with quiet stdout. Supply the same text as D and match MCP, permission, retry and capability settings. |
+| D | The agent-dispatcher skill and the pinned dispatcher/acpx pair. One run and a bounded receipt. Record whether a report read or verifier was needed. |
+
+A comparison between C and D is primary. B versus C isolates instruction size only when command, options and output mode also match. Match the configured model via the trusted native runtime for D. If the same model or access level cannot be established, mark the pair non-equivalent.
+
+## Task cards and independent acceptance
+
+| Category | Example task | Host-owned evidence |
+|---|---|---|
+| Read-only investigation | Locate both callers of a named symbol | Compare file/symbol pairs with a precomputed oracle and verify a clean worktree |
+| Bug fix | Fix the empty-list case of a small parser | Hidden failing-before/passing-after regression and allowed diff scope |
+| Unit tests | Cover the cache expiry boundary | New test passes correct implementation and fails a preselected mutant |
+| Code review | Review a patch with a seeded correctness bug | Blind score against expected defect and location, record false positives |
+| Failed execution | Run with a missing adapter or a deliberately denied operation | Stable error or uncertainty, no false completion, inspect any side effects |
+| Large output | Investigate a repository with a large generated file | Correct answer against oracle, trace bytes and diagnostic reads |
+| Follow-up | Refer to a fact established in a previous agent session | Verify identity and continuity when supported. D and one-shot C have no resume. Record unsupported; do not replace the session with a fresh one. |
+
+For the read-only and review cards, define in advance where answers must be returned. D's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Do not adjust the task to favor D.
+
+## Measurement and decision
+
+Record one row per attempted trial. Suggested fields are run/group/task, versions and revision, effective capabilities, timing, correctness verdict and verifier evidence, failure class, receipt bytes, number of tool calls, status checks, detail reads, upstream bytes, additional disk bytes, and an equivalence note. Count interactions needed for verification as well as dispatch. Retain a row for every denial, missing capability, timeout, incomplete result or cancellation.
+
+Collect actual orchestrator input, cached input and output tokens from host telemetry, including skill discovery, loaded instructions, retries, diagnosis and verification. Collect delegated-agent tokens and provider bills separately with their source. Use null for missing measurements. Never infer billed tokens from file size. Use the documented offline tokenizer only for text-size comparisons. Publish aggregated, redacted evidence after owner review.
+
+Report per-task paired C/D differences, trial counts, median and spread, pass rate and uncertainty/unsupported counts. Separate correctness failures from transport failure. Compare full host cost only within matched trials that have actual usage. Retain the skill-only option if the receipt adds cost or loses necessary information without a compensating benefit.
+
+## Generic host integration
+
+[examples/orchestrator.py](../examples/orchestrator.py) launches one foreground child with direct arguments, awaits a process-completion event, checks the receipt and optionally reads selected diagnostic fields. It then runs a trusted verifier in the allocated workspace. Supply the verifier separately and isolate it appropriately if it executes repository code.
+
+```sh
+python3 examples/orchestrator.py --dispatch /path/to/dispatch \
+  --agent codex --task parser-empty --cwd /isolated/worktree \
+  --prompt /host/tasks/parser.md --verify /host/checks/parser-empty
+```
+
+Add `--diagnostics` for a bounded report read. The example writes only counts, stream validity and stop reason to stderr. Its own JSON distinguishes a completed turn from an independently verified task. The credential-free `python3 tests/reference_smoke.py` demonstrates both acceptance and rejection of a completed turn.
+
+An asynchronous orchestrator can run this coroutine as a tool task and notify its own scheduler when the awaited process exits. A synchronous host can block once on the CLI. Neither integration calls a model to check progress. Hosts that abandon children on disconnect need their own lifecycle containment and unknown-outcome reconciliation before using this in production.

@@ -1,0 +1,3 @@
+# Frozen baseline configurations
+
+Use the four task selectors short, tools, verbose, failed with the shared fake CLI. Each foreground caller waits once. The native Codex plain final-answer baseline (A) uses `codex exec -`. The official acpx skill (B) can choose either structured or quiet mode. Record structured JSON and separately report the quiet alternative. The minimal skill (C) uses quiet. A and C both keep stderr out of context. The same answers, tool counts, stop conditions and independent outcome checks apply to D. A native CLI does not speak ACP, so its stdout bytes cannot be used as an ACP traffic measurement. The fake simulates data formats only. It does not simulate permission enforcement, agent inference or worktree changes.

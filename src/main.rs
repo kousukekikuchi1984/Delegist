@@ -1,0 +1,364 @@
+#![forbid(unsafe_code)]
+mod events;
+
+use ErrorCode::*;
+use events::Evidence;
+use serde::Serialize;
+use std::{
+    env,
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::{self, BufReader, Read, Seek, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
+};
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ErrorCode {
+    InvalidRequest,
+    UnsupportedCapability,
+    UnsafeConfiguration,
+    BackendUnavailable,
+    UnsupportedVersion,
+    AgentUnavailable,
+    ArtifactUnavailable,
+    PermissionDenied,
+    AgentError,
+    IncompleteTurn,
+    ExecutionStateUnavailable,
+}
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Completed,
+    Failed,
+    Unknown,
+}
+#[derive(Serialize)]
+struct Reply {
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
+}
+type Res<T> = Result<T, ErrorCode>;
+const HELP: &str = "dispatch run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
+const MAX_REPLY: usize = 384;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Agent {
+    Codex,
+    Claude,
+    OpenCode,
+}
+impl Agent {
+    fn launcher(self) -> &'static str {
+        match self {
+            Self::Codex => "codex-acp",
+            Self::Claude => "claude-agent-acp",
+            Self::OpenCode => "opencode",
+        }
+    }
+}
+struct Request {
+    agent: Agent,
+    task: String,
+    cwd: PathBuf,
+    prompt: String,
+}
+
+fn parse(args: Vec<String>) -> Res<Request> {
+    if args.first().map(String::as_str) != Some("run") {
+        return Err(UnsupportedCapability);
+    }
+    let mut opts = [None, None, None, None];
+    for pair in args[1..].chunks(2) {
+        let idx = ["--agent", "--task", "--cwd", "--prompt-file"]
+            .iter()
+            .position(|k| k == &pair[0])
+            .ok_or(UnsupportedCapability)?;
+        if pair.len() != 2 || opts[idx].replace(&pair[1]).is_some() {
+            return Err(InvalidRequest);
+        }
+    }
+    let [Some(agent), Some(task), Some(cwd), Some(file)] = opts else {
+        return Err(InvalidRequest);
+    };
+    let agent = match agent.as_str() {
+        "codex" => Agent::Codex,
+        "claude" => Agent::Claude,
+        "opencode" => Agent::OpenCode,
+        _ => return Err(UnsupportedCapability),
+    };
+    if task.is_empty()
+        || task.len() > 64
+        || !task
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(InvalidRequest);
+    }
+    let cwd = fs::canonicalize(cwd).map_err(|_| InvalidRequest)?;
+    if !cwd.is_dir() || cwd.parent().is_none() {
+        return Err(InvalidRequest);
+    }
+    let input: Box<dyn Read> = if file == "-" {
+        Box::new(io::stdin())
+    } else {
+        if !fs::metadata(file).is_ok_and(|m| m.is_file()) {
+            return Err(InvalidRequest);
+        }
+        Box::new(File::open(file).map_err(|_| InvalidRequest)?)
+    };
+    let mut prompt = String::new();
+    input
+        .take(65537)
+        .read_to_string(&mut prompt)
+        .map_err(|_| InvalidRequest)?;
+    if prompt.trim().is_empty() || prompt.len() > 65536 {
+        return Err(InvalidRequest);
+    }
+    Ok(Request {
+        agent,
+        task: task.clone(),
+        cwd,
+        prompt,
+    })
+}
+
+fn absent(path: &Path) -> Res<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(UnsafeConfiguration),
+    }
+}
+
+struct Host {
+    home: PathBuf,
+    dirs: Vec<PathBuf>,
+    path: std::ffi::OsString,
+}
+impl Host {
+    fn new(cwd: &Path) -> Res<Self> {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.canonicalize().ok())
+            .ok_or(UnsafeConfiguration)?;
+        if !home.is_dir()
+            || home.starts_with(cwd)
+            || cwd.starts_with(home.join(".agent-dispatcher"))
+        {
+            return Err(UnsafeConfiguration);
+        }
+        for p in [cwd.join(".acpxrc.json"), home.join(".acpx/config.json")] {
+            absent(&p)?
+        }
+        let path = env::var_os("PATH").ok_or(UnsafeConfiguration)?;
+        let dirs: Vec<_> = env::split_paths(&path)
+            .filter(|p| p.is_absolute())
+            .filter_map(|p| p.canonicalize().ok())
+            .filter(|p| p.is_dir() && !p.starts_with(cwd))
+            .collect();
+        let path = env::join_paths(&dirs).map_err(|_| UnsafeConfiguration)?;
+        Ok(Self { home, dirs, path })
+    }
+    fn binary(&self, name: &str, cwd: &Path) -> Option<PathBuf> {
+        self.dirs.iter().map(|p| p.join(name)).find(|p| {
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                && p.canonicalize().is_ok_and(|p| !p.starts_with(cwd))
+        })
+    }
+    fn command(&self, exe: &Path) -> Command {
+        let mut c = Command::new(exe);
+        c.env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.path)
+            .current_dir(&self.home)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped());
+        c
+    }
+}
+fn check_version(host: &Host, exe: &Path) -> Res<()> {
+    let mut child = host
+        .command(exe)
+        .arg("--version")
+        .spawn()
+        .map_err(|_| BackendUnavailable)?;
+    let mut version = Vec::new();
+    let mut out = child.stdout.take().ok_or(BackendUnavailable)?;
+    let read = (&mut out).take(32).read_to_end(&mut version);
+    drop(out);
+    let status = child.wait().map_err(|_| BackendUnavailable)?;
+    if read.is_err() || !status.success() || version != b"0.23.0\n" {
+        return Err(UnsupportedVersion);
+    }
+    Ok(())
+}
+
+fn artifact(home: &Path) -> Res<(String, File)> {
+    let root = home.join(".agent-dispatcher");
+    match DirBuilder::new().mode(0o700).create(&root) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(ArtifactUnavailable),
+        _ => (),
+    }
+    let m = fs::symlink_metadata(&root).map_err(|_| ArtifactUnavailable)?;
+    if !m.is_dir() || m.permissions().mode() & 0o077 != 0 {
+        return Err(ArtifactUnavailable);
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("exec-")
+        .rand_bytes(12)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(root)
+        .map_err(|_| ArtifactUnavailable)?;
+    let f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.path().join("report.json"))
+        .map_err(|_| ArtifactUnavailable)?;
+    let id = dir.keep().file_name().unwrap().to_str().unwrap().to_owned();
+    Ok((id, f))
+}
+
+fn outcome(code: Option<i32>, e: &Evidence) -> (Status, Option<ErrorCode>) {
+    match code {
+        Some(5) => (Status::Failed, Some(PermissionDenied)),
+        Some(1) if !e.invalid && e.prompt_error => (Status::Failed, Some(AgentError)),
+        Some(0) if !e.invalid => match e.stop {
+            Some("end_turn") => (Status::Completed, None),
+            Some("cancelled") | None => (Status::Unknown, Some(ExecutionStateUnavailable)),
+            Some(_) => (Status::Failed, Some(IncompleteTurn)),
+        },
+        _ => (Status::Unknown, Some(ExecutionStateUnavailable)),
+    }
+}
+
+fn run(r: Request) -> Res<Reply> {
+    let h = Host::new(&r.cwd)?;
+    let exe = h.binary("acpx", &r.cwd).ok_or(BackendUnavailable)?;
+    check_version(&h, &exe)?;
+    let name = r.agent.launcher();
+    let bin = h.binary(name, &r.cwd).ok_or(AgentUnavailable)?;
+    // acpx splits this one option using its Unix command tokenizer. No shell is involved.
+    let path = bin.to_str().ok_or(UnsafeConfiguration)?;
+    let mut adapter = format!("'{}'", path.replace('\'', "'\\''"));
+    if name == "opencode" {
+        adapter.push_str(" acp")
+    }
+    // A seekable anonymous input avoids blocking on two full pipes. Encode one text block
+    // so an input that resembles an ACP content array remains literal text.
+    let mut input = tempfile::tempfile_in(&h.home).map_err(|_| ArtifactUnavailable)?;
+    serde_json::to_writer(
+        &mut input,
+        &serde_json::json!([{"type":"text","text":r.prompt}]),
+    )
+    .map_err(|_| ArtifactUnavailable)?;
+    input.rewind().map_err(|_| ArtifactUnavailable)?;
+    let (id, mut file) = artifact(&h.home)?;
+    let mut child = h
+        .command(&exe)
+        .arg("--cwd")
+        .arg(&r.cwd)
+        .args([
+            "--agent",
+            &adapter,
+            "--deny-all",
+            "--non-interactive-permissions",
+            "fail",
+            "--no-fs",
+            "--no-terminal",
+            "--prompt-retries",
+            "0",
+            "--format",
+            "json",
+            "--json-strict",
+            "exec",
+            "--file",
+            "-",
+        ])
+        .stdin(input)
+        .spawn()
+        .map_err(|_| BackendUnavailable)?;
+    let e = events::consume(BufReader::new(child.stdout.take().unwrap()))
+        .unwrap_or_else(|_| Evidence::invalid_stream());
+    let code = child.wait().ok().and_then(|s| s.code());
+    let (status, error) = outcome(code, &e);
+    let report = serde_json::json!({
+        "version":1, "agent":r.agent, "task":r.task, "status":status, "error":error,
+        "acpx_exit":code, "upstream_bytes":e.bytes, "events":e.events,
+        "invalid_stream":e.invalid, "stop_reason":e.stop, "untrusted_text_prefix":e.preview,
+        "text_truncated":e.truncated, "task_verified":false
+    });
+    let report_path = format!("{id}/report.json");
+    let stored = serde_json::to_vec(&report)
+        .is_ok_and(|bytes| bytes.len() < 8192 && file.write_all(&bytes).is_ok())
+        && file.write_all(b"\n").is_ok()
+        && file.sync_data().is_ok();
+    Ok(if stored {
+        Reply {
+            status,
+            id: Some(id),
+            error,
+            exit_code: code,
+            report: Some(report_path),
+        }
+    } else {
+        Reply {
+            status: Status::Unknown,
+            id: Some(id),
+            error: Some(ArtifactUnavailable),
+            exit_code: code,
+            report: None,
+        }
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Result<Vec<_>, _> = env::args_os().skip(1).map(|s| s.into_string()).collect();
+    if args
+        .as_ref()
+        .is_ok_and(|a| a == &["--help"] || a == &["run", "--help"])
+    {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    let reply = args
+        .map_err(|_| InvalidRequest)
+        .and_then(parse)
+        .and_then(run)
+        .unwrap_or_else(|error| Reply {
+            status: Status::Failed,
+            id: None,
+            error: Some(error),
+            exit_code: None,
+            report: None,
+        });
+    let code = match reply.status {
+        Status::Completed => 0,
+        Status::Failed => 1,
+        Status::Unknown => 2,
+    };
+    let mut bytes = serde_json::to_vec(&reply).unwrap();
+    bytes.push(b'\n');
+    if bytes.len() > MAX_REPLY {
+        let _ = io::stdout()
+            .write_all(b"{\"status\":\"unknown\",\"error\":\"EXECUTION_STATE_UNAVAILABLE\"}\n");
+        return ExitCode::from(2);
+    }
+    if io::stdout().write_all(&bytes).is_err() {
+        return ExitCode::from(2);
+    }
+    ExitCode::from(code)
+}
