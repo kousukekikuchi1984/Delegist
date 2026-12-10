@@ -1,0 +1,185 @@
+module
+
+public import Veil
+
+veil module Execution
+
+enum phaseKind = {initial, validated, running, finalized, emitted}
+enum count = {zero, one, many}
+enum terminalKind = {absent, endTurn, incomplete, promptError}
+enum exitKind = {pendingExit, clean, agentError, permissionDenied, timeout, interrupted, otherExit}
+enum storageKind = {pendingStorage, saved, lost}
+enum outcomeKind = {undecided, completed, failed, unknown}
+enum accessKind = {restricted, expanded}
+
+individual phase : phaseKind
+individual attempts : count
+individual receipts : count
+individual terminal : terminalKind
+individual processExit : exitKind
+individual storage : storageKind
+individual outcome : outcomeKind
+individual sealed : outcomeKind
+individual access : accessKind
+individual permissionRequested : Bool
+individual permissionRefused : Bool
+individual streamValid : Bool
+individual streamClosed : Bool
+individual alive : Bool
+individual outputWorks : Bool
+
+#gen_state
+
+after_init {
+  phase := initial
+  attempts := zero
+  receipts := zero
+  terminal := absent
+  processExit := pendingExit
+  storage := pendingStorage
+  outcome := undecided
+  sealed := undecided
+  access := restricted
+  permissionRequested := false
+  permissionRefused := false
+  streamValid := true
+  streamClosed := false
+  alive := true
+  outputWorks := true
+}
+
+procedure seal (result : outcomeKind) {
+  outcome := result
+  sealed := result
+  phase := finalized
+}
+
+action validate {
+  require alive ∧ phase = initial
+  phase := validated
+}
+
+action rejectValidation {
+  require alive ∧ phase = initial
+  seal failed
+}
+
+action start {
+  require alive ∧ phase = validated
+  phase := running
+}
+
+action startupFailure {
+  require alive ∧ phase = validated
+  seal failed
+}
+
+action submit {
+  require alive ∧ phase = running ∧ processExit = pendingExit ∧ ¬ streamClosed
+  require attempts = zero
+  if attempts = zero then
+    attempts := one
+  else
+    attempts := many
+}
+
+action terminalResponse (observed : terminalKind) {
+  require alive ∧ phase = running ∧ attempts = one ∧ ¬ streamClosed ∧ observed ≠ absent
+  if terminal = absent then
+    terminal := observed
+  else
+    streamValid := false
+}
+
+action processExited (observed : exitKind) {
+  require alive ∧ phase = running ∧ processExit = pendingExit ∧ observed ≠ pendingExit
+  processExit := observed
+}
+
+action closeStream {
+  require alive ∧ phase = running ∧ ¬ streamClosed
+  streamClosed := true
+}
+
+-- A malformed frame or transport loss makes subsequent evidence insufficient.
+action streamFailure {
+  require alive ∧ phase = running ∧ ¬ streamClosed
+  streamValid := false
+}
+
+action requestPermission {
+  require alive ∧ phase = running ∧ attempts = one ∧ ¬ streamClosed
+  permissionRequested := true
+}
+
+action denyPermission {
+  require alive ∧ phase = running ∧ permissionRequested
+  permissionRefused := true
+}
+
+action persistArtifact (observed : storageKind) {
+  require alive ∧ phase = running ∧ streamClosed ∧ processExit ≠ pendingExit
+  require storage = pendingStorage ∧ observed ≠ pendingStorage
+  storage := observed
+}
+
+action finalize {
+  require alive ∧ phase = running ∧ storage ≠ pendingStorage
+  if storage = lost then
+    seal unknown
+  else if processExit = permissionDenied then
+    seal failed
+  else if ¬ streamValid then
+    seal unknown
+  else if processExit = clean ∧ terminal = endTurn then
+    seal completed
+  else if (processExit = clean ∧ terminal = incomplete) ∨
+      (processExit = agentError ∧ terminal = promptError) then
+    seal failed
+  else
+    seal unknown
+}
+
+action emit {
+  require alive ∧ outputWorks ∧ phase = finalized
+  if receipts = zero then
+    receipts := one
+  else
+    receipts := many
+  phase := emitted
+}
+
+action lateEvent {
+  require alive ∧ (phase = finalized ∨ phase = emitted)
+  pure ()
+}
+
+action loseOutput {
+  require alive ∧ outputWorks
+  outputWorks := false
+}
+
+action crash {
+  require alive
+  alive := false
+}
+
+-- INV-001 and INV-006
+safety [singleTurn] attempts ≠ many
+-- INV-002
+safety [receiptUnique] receipts ≠ many ∧ (receipts = one ↔ phase = emitted)
+-- INV-004
+safety [noFalseCompletion] outcome = completed →
+  attempts = one ∧ processExit = clean ∧ terminal = endTurn ∧ streamValid ∧ storage = saved
+-- INV-005 and INV-007
+safety [terminalStable] (phase = finalized ∨ phase = emitted) ↔ sealed ≠ undecided
+safety [sealedOutcome] outcome = sealed
+-- INV-008
+safety [fixedPermission] access = restricted
+safety [denialRequiresRequest] permissionRefused → permissionRequested
+
+#gen_spec
+
+#model_check interpreted {} {} (sequential := true)
+
+end Execution
