@@ -51,7 +51,7 @@ struct Reply {
 }
 type Res<T> = Result<T, ErrorCode>;
 const ACPX_VERSION: &str = "0.23.0";
-const HELP: &str = "delegist doctor\ndelegist run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
+const HELP: &str = "delegist --version\ndelegist doctor\ndelegist run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
 const MAX_REPLY: usize = 384;
 
 #[derive(Clone, Copy, Serialize)]
@@ -408,6 +408,10 @@ fn main() -> ExitCode {
         .is_ok_and(|a| a == &["--help"] || a == &["run", "--help"])
     {
         println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    if args.as_ref().is_ok_and(|a| a == &["--version"]) {
+        println!("delegist {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if args.as_ref().is_ok_and(|a| a == &["doctor"]) {

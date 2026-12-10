@@ -1,6 +1,7 @@
 name: Formal verification
 on:
   push:
+    branches: ['**']
     paths:
       - 'formal/**'
       - 'src/**'

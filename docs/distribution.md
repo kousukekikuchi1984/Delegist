@@ -11,7 +11,7 @@ Delegist packages the same `delegist` executable and Agent Skill for four target
 
 ## Install
 
-Once a maintainer attaches the build outputs to a GitHub Release under the matching tag, run the installer from that tagged checkout.
+Once a maintainer attaches build outputs to a GitHub Release, run the installer from that tagged checkout. The following example uses the future stable MVP version. Alpha checkpoints may carry only a Git tag.
 
 ```sh
 sh install.sh v0.1.0
@@ -21,12 +21,12 @@ delegist doctor
 
 The script selects the asset using `uname`, including amd64/x86_64 and arm64/aarch64 aliases. No Rust toolchain is required. It uses POSIX shell syntax and standard utilities plus curl, mktemp and either sha256sum or shasum. It checks SHA-256 before replacing a binary. Checksums are distributed with the release and depend on trust in the release publisher. Set `DELEGIST_INSTALL_DIR` for a different absolute destination. Set `DELEGIST_RELEASE_DIR` to install from downloaded assets offline.
 
-CI produces a binary named `delegist-vVERSION-OS-ARCH` and a corresponding `.sha256` file containing a single hex digest. It uploads a separate Actions artifact per architecture. After the project license is approved, a release maintainer can attach all eight files unchanged to the matching GitHub Release. Nothing is published automatically by CI.
+CI produces a binary named `delegist-vVERSION-OS-ARCH` and a corresponding `.sha256` file containing a single hex digest. It uploads a separate Actions artifact per architecture. After the project license is approved, a release maintainer can attach all eight files unchanged to the matching GitHub Release. Tag pushes do not start CI uploads or publish a GitHub Release. See the [versioning policy](versioning.md).
 
 For local packaging, use the same script with an already built native or cross-compiled binary.
 
 ```sh
-sh scripts/package-release.sh v0.1.0 aarch64-apple-darwin \
+sh scripts/package-release.sh v0.1.0-alpha.1 aarch64-apple-darwin \
   target/aarch64-apple-darwin/release/delegist dist
 ```
 
