@@ -14,7 +14,7 @@ The offline benchmark measures bytes that a host might load. This experiment mea
 | A | Official noninteractive CLI for the selected agent. Examples include Codex exec reading stdin, Claude print mode reading stdin, and OpenCode run with a prepared prompt argument. Use direct argv and record native output mode. Record any prompt-on-argv exposure or model/permission difference. |
 | B | Released acpx 0.23.0 and its bundled acpx skill. Record the mode selected. Predeclare a quiet-mode sensitivity trial alongside the structured-output comparison. |
 | C | The minimal-acpx skill under benchmarks. Call the same local adapter through acpx, with quiet stdout. Supply the same text as D and match MCP, permission, retry and capability settings. |
-| D | The agent-dispatcher skill and the pinned dispatcher/acpx pair. One run and a bounded receipt. Record whether a report read or verifier was needed. |
+| D | The delegist skill and the pinned dispatcher/acpx pair. One run and a bounded receipt. Record whether a report read or verifier was needed. |
 
 A comparison between C and D is primary. B versus C isolates instruction size only when command, options and output mode also match. Match the configured model via the trusted native runtime for D. If the same model or access level cannot be established, mark the pair non-equivalent.
 
@@ -45,7 +45,7 @@ Report per-task paired C/D differences, trial counts, median and spread, pass ra
 [examples/orchestrator.py](../examples/orchestrator.py) launches one foreground child with direct arguments, awaits a process-completion event, checks the receipt and optionally reads selected diagnostic fields. It then runs a trusted verifier in the allocated workspace. Supply the verifier separately and isolate it appropriately if it executes repository code.
 
 ```sh
-python3 examples/orchestrator.py --dispatch /path/to/dispatch \
+python3 examples/orchestrator.py --delegist /path/to/delegist \
   --agent codex --task parser-empty --cwd /isolated/worktree \
   --prompt /host/tasks/parser.md --verify /host/checks/parser-empty
 ```

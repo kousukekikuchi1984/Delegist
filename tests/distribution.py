@@ -33,16 +33,19 @@ with tempfile.TemporaryDirectory() as directory:
         "DELEGIST_RELEASE_DIR": str(assets),
     }
     install = ["sh", ROOT / "install.sh", args.version]
+    destination.mkdir()
+    (destination / "dispatch").write_bytes(b"old installation")
+    (destination / "delegist").symlink_to("dispatch")
     subprocess.run(install, env=env, check=True)
-    for name in ("dispatch", "delegist"):
-        out = subprocess.run(
-            [destination / name, "--help"], check=True, capture_output=True
-        )
-        assert b"dispatch doctor" in out.stdout
+    name = destination / "delegist"
+    assert not name.is_symlink()
+    assert (destination / "dispatch").read_bytes() == b"old installation"
+    out = subprocess.run([name, "--help"], check=True, capture_output=True)
+    assert b"delegist doctor" in out.stdout
     (asset,) = [file for file in assets.iterdir() if file.suffix != ".sha256"]
     with asset.open("ab") as f:
         f.write(b"corrupt")
     result = subprocess.run(install, env=env, capture_output=True)
     assert result.returncode != 0 and b"checksum mismatch" in result.stderr
-    assert (destination / "dispatch").read_bytes() == binary.read_bytes()
+    assert (destination / "delegist").read_bytes() == binary.read_bytes()
 print("Versioned installation and corrupt artifact rejection passed")

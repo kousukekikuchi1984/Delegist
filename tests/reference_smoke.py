@@ -5,9 +5,12 @@ import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "examples"))
+from orchestrator import artifact_root
+
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--dispatch", type=Path, default=ROOT / "target/release/dispatch")
-binary = parser.parse_args().dispatch.resolve(strict=True)
+parser.add_argument("--delegist", type=Path, default=ROOT / "target/release/delegist")
+binary = parser.parse_args().delegist.resolve(strict=True)
 with tempfile.TemporaryDirectory() as td:
     base = Path(td).resolve()
     home, work, bin = (base / n for n in ("home", "work", "bin"))
@@ -23,7 +26,7 @@ with tempfile.TemporaryDirectory() as td:
     args = [
         sys.executable,
         ROOT / "examples/orchestrator.py",
-        "--dispatch",
+        "--delegist",
         binary,
         "--agent",
         "codex",
@@ -65,7 +68,7 @@ echo '{"status":"completed"}'
     from orchestrator import report_metadata
 
     ident = "exec-Abc123abc123"
-    directory = home / ".agent-dispatcher" / ident
+    directory = artifact_root(home) / ident
     directory.mkdir()
     report = directory / "report.json"
     report.write_text(

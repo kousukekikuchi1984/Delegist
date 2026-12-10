@@ -80,7 +80,7 @@ pub fn run() -> ExitCode {
             "os": os,
             "arch": arch,
             "target_env": if cfg!(target_env = "musl") { "musl" } else if cfg!(target_env = "gnu") { "gnu" } else { "darwin" },
-            "dispatcher_version": env!("CARGO_PKG_VERSION"),
+            "delegist_version": env!("CARGO_PKG_VERSION"),
             "platform_supported": supported,
             "environment_accepted": host.is_some(),
             "pinned_dependencies_available": ready,

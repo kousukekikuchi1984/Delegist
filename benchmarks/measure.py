@@ -15,6 +15,9 @@ from pathlib import Path
 import tiktoken
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "examples"))
+from orchestrator import artifact_root
+
 FIX = ROOT / "tests/fixtures"
 sys.path.insert(0, str(FIX))
 from scenarios import answer, frames, lines
@@ -53,7 +56,7 @@ def measured(args, data, env, cwd):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--official-skill", type=Path)
-    ap.add_argument("--binary", type=Path, default=ROOT / "target/release/dispatch")
+    ap.add_argument("--binary", type=Path, default=ROOT / "target/release/delegist")
     ap.add_argument("--repeats", type=int, default=5)
     a = ap.parse_args()
     if a.repeats < 1 or tiktoken.__version__ != "0.12.0":
@@ -63,7 +66,7 @@ def main():
         "A": [0, 0, 0],
         "B": [67, 10273, 10339],
         "C": skill(ROOT / "benchmarks/minimal-acpx/SKILL.md"),
-        "D": skill(ROOT / "skills/agent-dispatcher/SKILL.md"),
+        "D": skill(ROOT / "skills/delegist/SKILL.md"),
     }
     if a.official_skill:
         assert (
@@ -135,7 +138,7 @@ def main():
                     if group == "D":
                         v = json.loads(out)
                         assert v["status"] == ("failed" if rc else "completed")
-                        report = (home / ".agent-dispatcher" / v["report"]).read_bytes()
+                        report = (artifact_root(home) / v["report"]).read_bytes()
                         r = json.loads(report)
                         assert not r["task_verified"] and r["upstream_bytes"] == len(
                             raw

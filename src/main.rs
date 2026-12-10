@@ -51,7 +51,7 @@ struct Reply {
 }
 type Res<T> = Result<T, ErrorCode>;
 const ACPX_VERSION: &str = "0.23.0";
-const HELP: &str = "dispatch doctor\ndispatch run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
+const HELP: &str = "delegist doctor\ndelegist run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
 const MAX_REPLY: usize = 384;
 
 #[derive(Clone, Copy, Serialize)]
@@ -143,8 +143,50 @@ fn absent(path: &Path) -> Res<()> {
     }
 }
 
+// Resolve existing parent symlinks before creating any directories. Keep the
+// application directory itself separate so artifact creation can reject symlinks.
+fn future_directory(path: &Path) -> io::Result<PathBuf> {
+    let mut prefix = path;
+    let mut missing = Vec::new();
+    loop {
+        match fs::symlink_metadata(prefix) {
+            Ok(_) => {
+                let mut resolved = prefix.canonicalize()?;
+                resolved.extend(missing.into_iter().rev());
+                return Ok(resolved);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                missing.push(prefix.file_name().ok_or(e)?);
+                prefix = prefix.parent().expect("absolute non-root path");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn report_root(home: &Path) -> Res<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"))
+    };
+    if base
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(UnsafeConfiguration);
+    }
+    Ok(future_directory(&base)
+        .map_err(|_| ArtifactUnavailable)?
+        .join("delegist"))
+}
+
 struct Host {
     home: PathBuf,
+    reports: PathBuf,
     dirs: Vec<PathBuf>,
     path: std::ffi::OsString,
 }
@@ -155,9 +197,11 @@ impl Host {
             .filter(|p| p.is_absolute())
             .and_then(|p| p.canonicalize().ok())
             .ok_or(UnsafeConfiguration)?;
+        let reports = report_root(&home)?;
         if !home.is_dir()
             || home.starts_with(cwd)
-            || cwd.starts_with(home.join(".agent-dispatcher"))
+            || reports.starts_with(cwd)
+            || cwd.starts_with(&reports)
         {
             return Err(UnsafeConfiguration);
         }
@@ -171,7 +215,12 @@ impl Host {
             .filter(|p| p.is_dir() && !p.starts_with(cwd))
             .collect();
         let path = env::join_paths(&dirs).map_err(|_| UnsafeConfiguration)?;
-        Ok(Self { home, dirs, path })
+        Ok(Self {
+            home,
+            reports,
+            dirs,
+            path,
+        })
     }
     fn binary(&self, name: &str, cwd: &Path) -> Option<PathBuf> {
         self.dirs.iter().map(|p| p.join(name)).find(|p| {
@@ -200,13 +249,17 @@ fn check_version(host: &Host, exe: &Path) -> Res<()> {
     Ok(())
 }
 
-fn artifact(home: &Path) -> Res<(tempfile::TempDir, File)> {
-    let root = home.join(".agent-dispatcher");
-    match DirBuilder::new().mode(0o700).create(&root) {
+fn artifact(root: &Path) -> Res<(tempfile::TempDir, File)> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root.parent().expect("absolute report root"))
+        .map_err(|_| ArtifactUnavailable)?;
+    match DirBuilder::new().mode(0o700).create(root) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(ArtifactUnavailable),
         _ => (),
     }
-    let m = fs::symlink_metadata(&root).map_err(|_| ArtifactUnavailable)?;
+    let m = fs::symlink_metadata(root).map_err(|_| ArtifactUnavailable)?;
     if !m.is_dir() || m.permissions().mode() & 0o077 != 0 {
         return Err(ArtifactUnavailable);
     }
@@ -259,7 +312,7 @@ fn run(r: Request) -> Res<Reply> {
     )
     .map_err(|_| ArtifactUnavailable)?;
     input.rewind().map_err(|_| ArtifactUnavailable)?;
-    let (dir, mut file) = artifact(&h.home)?;
+    let (dir, mut file) = artifact(&h.reports)?;
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     let mut command = h.command(&exe);
     command.env("npm_config_offline", "true");

@@ -24,9 +24,8 @@ asset=delegist-$version-$os-$arch
 destination=${DELEGIST_INSTALL_DIR:-"${HOME:?HOME is required}/.local/bin"}
 case "$destination" in /*) ;; *) fail "DELEGIST_INSTALL_DIR must be an absolute path" ;; esac
 mkdir -p "$destination"
-for name in dispatch delegist; do
-    [ ! -d "$destination/$name" ] || fail "Installation path is a directory: $destination/$name"
-done
+[ ! -d "$destination/delegist" ] ||
+    fail "Installation path is a directory: $destination/delegist"
 stage=$(mktemp -d "$destination/.delegist-install.XXXXXXXX")
 trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
@@ -54,7 +53,5 @@ fi
 [ "${actual%% *}" = "$expected" ] || fail "SHA-256 checksum mismatch"
 
 chmod 755 "$stage/$asset"
-ln -s dispatch "$stage/delegist"
-mv -f "$stage/$asset" "$destination/dispatch"
-mv -f "$stage/delegist" "$destination/delegist"
-printf 'Installed dispatch and delegist %s in %s\n' "$version" "$destination"
+mv -f "$stage/$asset" "$destination/delegist"
+printf 'Installed delegist %s in %s\n' "$version" "$destination"

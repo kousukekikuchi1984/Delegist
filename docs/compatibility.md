@@ -8,7 +8,7 @@
 | Claude Code | Preinstalled claude-agent-acp launcher and its configured [Claude runtime](https://github.com/openclaw/acpx/blob/v0.23.0/agents/Claude.md) | Mock invocation verified. No provider-backed agent version certified. |
 | OpenCode | Preinstalled [opencode acp](https://opencode.ai/docs/cli/acp) | Mock invocation verified including the acp argument. No provider-backed agent version certified. |
 
-Install acpx, Node and the desired agent runtime/adapter deliberately in a trusted PATH outside the workspace. No Rust compiler, Python or tokenizer is needed to run a prebuilt dispatch binary. Credentials must work without interactive setup or secret environment forwarding. An existing global acpx config causes rejection. Use a separate provisioned HOME instead of deleting user configuration. Check the [security limits](security.md) before exposing tools to a repository.
+Install acpx, Node and the desired agent runtime/adapter deliberately in a trusted PATH outside the workspace. No Rust compiler, Python or tokenizer is needed to run a prebuilt delegist binary. Credentials must work without interactive setup or secret environment forwarding. An existing global acpx config causes rejection. Use a separate provisioned HOME instead of deleting user configuration. Check the [security limits](security.md) before exposing tools to a repository.
 
 ## Verification
 
@@ -33,7 +33,7 @@ python3 tests/upstream_smoke.py --acpx "$(command -v acpx)" --node "$(command -v
 Only with authorization for a billable provider turn, in an isolated environment with preconfigured authentication, run one smoke per desired agent.
 
 ```sh
-python3 tests/live_smoke.py --authorize-paid-run --agent codex --dispatch ./target/release/dispatch
+python3 tests/live_smoke.py --authorize-paid-run --agent codex --delegist ./target/release/delegist
 ```
 
 This checks a fixed reply independently. No production quality, model compatibility, cancellation, workspace isolation, or cost claim follows from the mock tests. Provider billing telemetry was not collected.

@@ -1,12 +1,12 @@
 [package]
-name = "agent-dispatcher"
+name = "delegist"
 version = "0.1.0"
 edition = "2024"
 publish = false
 description = "A bounded foreground result for coding agent delegation"
 
 [[bin]]
-name = "dispatch"
+name = "delegist"
 path = "src/main.rs"
 
 [dependencies]
