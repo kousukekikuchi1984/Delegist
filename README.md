@@ -18,6 +18,17 @@ Use `--prompt-file -` for stdin. Install and authenticate the [external runtime]
 
 Reports are relative to `$HOME/.agent-dispatcher/`. A completed turn still needs an independent acceptance check. If the subprocess disappears without a receipt, treat the outcome as unknown.
 
+## Git SHA-256 and Codex Cloud
+
+Delegist uses Git's SHA-256 object format. If attaching Delegist during Codex Cloud Environment setup fails with `github_resolved_commit_invalid`, start a cloud task in **Default environment** without selecting a repository. If the task can reach GitHub, clone Delegist from inside the running task. This bypasses repository selection during provisioning. Track the provisioning issue at [openai/codex#65773](https://github.com/openai/codex/issues/65773). See the [Codex Cloud guide](https://learn.chatgpt.com/docs/environments/cloud-environments#start-a-task-in-codex-cloud).
+
+```sh
+git clone --branch main --single-branch https://github.com/kousukekikuchi1984/Delegist.git
+git -C Delegist rev-parse --show-object-format  # sha256
+```
+
+When initializing an empty repository that will fetch Delegist, specify `git init --object-format=sha256` before fetching. To make SHA-256 the default for all new repositories initialized by your Git user, run `git config --global init.defaultObjectFormat sha256`. Existing repositories retain their object format. An explicit `--object-format` or the `GIT_DEFAULT_HASH` environment variable overrides this default. See the [Git configuration reference](https://git-scm.com/docs/git-config#Documentation/git-config.txt-initdefaultObjectFormat).
+
 - [Contract and lifecycle](docs/architecture.md) · [Security boundary](docs/security.md)
 - [Upstream review](docs/landscape.md) · [Measured comparison](docs/benchmarks.md)
 - [Reference integration](examples/orchestrator.py) · [Real orchestrator experiment](docs/experiment-protocol.md)
