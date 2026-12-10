@@ -1,9 +1,52 @@
 //! Read the acpx 0.23.0 JSON-RPC stream with a fixed per-frame allocation limit.
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, de::IgnoredAny};
+use serde_json::{Value, value::RawValue};
 use std::io::{self, BufRead};
 
 pub const FRAME: usize = 1024 * 1024;
 const PREVIEW: usize = 1024;
+const MAX_PENDING: usize = 64;
+
+#[derive(Deserialize)]
+struct Frame<'a> {
+    jsonrpc: String,
+    #[serde(default, deserialize_with = "present")]
+    id: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    method: Option<String>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    params: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    result: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    error: Option<&'a RawValue>,
+}
+
+// A present null must still count as a field for the envelope shape check.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Prompt {
+    session_id: String,
+    prompt: Vec<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Terminal {
+    stop_reason: String,
+}
+
+#[derive(Deserialize)]
+struct RpcError {
+    #[serde(rename = "code")]
+    _code: i64,
+    #[serde(rename = "message")]
+    _message: String,
+}
 
 #[derive(Default)]
 pub struct Evidence {
@@ -15,78 +58,90 @@ pub struct Evidence {
     pub preview: String,
     pub truncated: bool,
     prompt: Option<(Value, String)>,
+    pending_before_prompt: Vec<Value>,
 }
 
 impl Evidence {
-    fn observe(&mut self, m: Value) -> Option<()> {
+    fn observe(&mut self, frame: Frame<'_>) -> Option<()> {
         self.events += 1;
-        if m.get("jsonrpc")? != "2.0" {
+        if frame.jsonrpc != "2.0" {
             return None;
         }
-        let id = m.get("id");
-        if let Some(method) = m.get("method") {
-            let method = method.as_str()?;
-            if id.is_some_and(|i| !valid_id(i))
-                || m.get("result").is_some()
-                || m.get("error").is_some()
+        let id = frame.id;
+        if let Some(method) = frame.method {
+            if id.as_ref().is_some_and(|i| !valid_id(i))
+                || frame.result.is_some()
+                || frame.error.is_some()
             {
                 return None;
             }
             if method == "session/prompt" {
                 let id = id?;
-                let session = m.pointer("/params/sessionId")?.as_str()?;
+                let prompt: Prompt = serde_json::from_str(frame.params?.get()).ok()?;
                 if self.prompt.is_some()
-                    || session.is_empty()
-                    || session.len() > 256
-                    || m.pointer("/params/prompt")?.as_array()?.is_empty()
+                    || self.pending_before_prompt.contains(&id)
+                    || prompt.session_id.is_empty()
+                    || prompt.session_id.len() > 256
+                    || prompt.prompt.is_empty()
                 {
                     return None;
                 }
-                self.prompt = Some((id.clone(), session.to_owned()));
+                self.pending_before_prompt.clear();
+                self.prompt = Some((id, prompt.session_id));
             } else if let Some((expected, session)) = &self.prompt {
-                // The NDJSON transport omits direction. An overlapping peer ID is ambiguous.
-                if Some(expected) == id {
+                // acpx omits direction. Two requests with the prompt ID are ambiguous.
+                if Some(expected) == id.as_ref() {
                     return None;
                 }
-                if method == "session/update"
-                    && self.stop.is_none()
-                    && !self.prompt_error
-                    && m.pointer("/params/sessionId").and_then(Value::as_str) == Some(session)
-                    && m.pointer("/params/update/sessionUpdate")
-                        .and_then(Value::as_str)
-                        == Some("agent_message_chunk")
-                    && m.pointer("/params/update/content/type")
-                        .and_then(Value::as_str)
-                        == Some("text")
-                {
-                    let text = m.pointer("/params/update/content/text")?.as_str()?;
-                    if !self.truncated {
-                        let mut n = (PREVIEW - self.preview.len()).min(text.len());
-                        while !text.is_char_boundary(n) {
-                            n -= 1
+                if method == "session/update" && self.stop.is_none() && !self.prompt_error {
+                    let params: Value = serde_json::from_str(frame.params?.get()).ok()?;
+                    if params.get("sessionId").and_then(Value::as_str) == Some(session)
+                        && params
+                            .pointer("/update/sessionUpdate")
+                            .and_then(Value::as_str)
+                            == Some("agent_message_chunk")
+                        && params
+                            .pointer("/update/content/type")
+                            .and_then(Value::as_str)
+                            == Some("text")
+                    {
+                        let text = params.pointer("/update/content/text")?.as_str()?;
+                        if !self.truncated {
+                            let mut n = (PREVIEW - self.preview.len()).min(text.len());
+                            while !text.is_char_boundary(n) {
+                                n -= 1
+                            }
+                            self.preview.push_str(&text[..n]);
+                            self.truncated = n < text.len();
                         }
-                        self.preview.push_str(&text[..n]);
-                        self.truncated = n < text.len();
                     }
                 }
+            } else if let Some(id) = id {
+                if self.pending_before_prompt.len() == MAX_PENDING
+                    || self.pending_before_prompt.contains(&id)
+                {
+                    return None;
+                }
+                self.pending_before_prompt.push(id);
             }
         } else {
             let id = id?;
-            let result = m.get("result");
-            let error = m.get("error");
-            if result.is_some() == error.is_some() {
+            if !(valid_id(&id) || id.is_null() && frame.error.is_some()) {
                 return None;
             }
-            if self.prompt.as_ref().is_some_and(|(p, _)| p == id) {
+            if frame.result.is_some() == frame.error.is_some() {
+                return None;
+            }
+            if self.prompt.as_ref().is_some_and(|(p, _)| *p == id) {
                 if self.stop.is_some() || self.prompt_error {
                     return None;
                 }
-                if let Some(error) = error {
-                    error.get("code")?.as_i64()?;
-                    error.get("message")?.as_str()?;
+                if let Some(error) = frame.error {
+                    serde_json::from_str::<RpcError>(error.get()).ok()?;
                     self.prompt_error = true;
                 } else {
-                    self.stop = Some(match result?.get("stopReason")?.as_str()? {
+                    let result: Terminal = serde_json::from_str(frame.result?.get()).ok()?;
+                    self.stop = Some(match result.stop_reason.as_str() {
                         "end_turn" => "end_turn",
                         "max_tokens" => "max_tokens",
                         "max_turn_requests" => "max_turn_requests",
@@ -95,6 +150,8 @@ impl Evidence {
                         _ => return None,
                     });
                 }
+            } else if let Some(index) = self.pending_before_prompt.iter().position(|p| *p == id) {
+                self.pending_before_prompt.swap_remove(index);
             }
         }
         Some(())
@@ -186,6 +243,27 @@ mod tests {
                 .is_none()
         );
     }
+    #[test]
+    fn duplicate_terminal_fields_and_inflight_ids_are_ambiguous() {
+        let duplicate_stop = SAMPLE.replace(
+            r#""stopReason":"end_turn""#,
+            r#""stopReason":"refusal","stopReason":"end_turn""#,
+        );
+        let duplicate_id = SAMPLE.replace(r#""id":2,"result""#, r#""id":3,"id":2,"result""#);
+        let overlap = SAMPLE.replace(
+            r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt""#,
+            concat!(
+                r#"{"jsonrpc":"2.0","id":2,"method":"peer/request"}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt""#,
+            ),
+        );
+        for wire in [duplicate_stop, duplicate_id, overlap] {
+            let evidence = parse(&wire);
+            assert!(evidence.invalid && evidence.stop.is_none());
+        }
+    }
+
     #[test]
     fn oversized_frame_is_drained() {
         let input = format!("{}\n{SAMPLE}", "x".repeat(FRAME * 4));

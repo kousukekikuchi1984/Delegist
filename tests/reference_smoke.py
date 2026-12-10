@@ -59,3 +59,27 @@ echo '{"status":"completed"}'
     print(
         "Reference host passed acceptance, rejection, failure and malformed receipt checks."
     )
+
+    # A bounded report is still untrusted. Reject agent-controlled metadata.
+    sys.path.insert(0, str(ROOT / "examples"))
+    from orchestrator import report_metadata
+
+    ident = "exec-Abc123abc123"
+    directory = home / ".agent-dispatcher" / ident
+    directory.mkdir()
+    report = directory / "report.json"
+    report.write_text(
+        json.dumps(
+            {
+                "events": "private agent text",
+                "invalid_stream": False,
+                "stop_reason": None,
+            }
+        )
+    )
+    try:
+        report_metadata(directory.parent, ident)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("untrusted metadata admitted")

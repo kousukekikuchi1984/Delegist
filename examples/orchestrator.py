@@ -4,9 +4,44 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import stat
+
+
+def report_metadata(root, ident):
+    directory = root / ident
+    if root.is_symlink() or directory.is_symlink():
+        raise ValueError("symlink in report path")
+    fd = os.open(directory / "report.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("report is not a regular file")
+        data = stream.read(8193)
+    if len(data) > 8192:
+        raise ValueError("oversized report")
+    report = json.loads(data)
+    events, invalid, stop = (
+        report[key] for key in ("events", "invalid_stream", "stop_reason")
+    )
+    if (
+        type(events) is not int
+        or not 0 <= events < 2**64
+        or type(invalid) is not bool
+        or stop
+        not in (
+            None,
+            "end_turn",
+            "max_tokens",
+            "max_turn_requests",
+            "refusal",
+            "cancelled",
+        )
+    ):
+        raise ValueError("invalid report metadata")
+    return {"events": events, "invalid_stream": invalid, "stop_reason": stop}
 
 
 async def run(a):
@@ -23,6 +58,7 @@ async def run(a):
         "--prompt-file",
         str(a.prompt),
         stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     data = bytearray()
     while chunk := await child.stdout.read(8192):
@@ -55,22 +91,11 @@ async def run(a):
         print('{"status":"unknown","error":"UNREADABLE_RECEIPT"}')
         return 2
     if a.diagnostics and "report" in reply:
-        root = Path.home() / ".agent-dispatcher"
-        path = root / ident / "report.json"
-        if path.resolve() != root.resolve() / ident / "report.json":
-            raise ValueError("Unexpected report path")
-        with path.open("rb") as f:
-            diagnostic = f.read(8193)
-        if len(diagnostic) > 8192:
-            raise ValueError("Oversized report")
-        report = json.loads(diagnostic)
-        # Show safe fields only. Agent text stays outside the orchestrator context.
-        print(
-            json.dumps(
-                {k: report[k] for k in ("events", "invalid_stream", "stop_reason")}
-            ),
-            file=sys.stderr,
-        )
+        try:
+            metadata = report_metadata(Path.home() / ".agent-dispatcher", ident)
+        except (OSError, KeyError, TypeError, ValueError):
+            metadata = {"error": "UNREADABLE_REPORT"}
+        print(json.dumps(metadata), file=sys.stderr)
     if child.returncode:
         print(json.dumps(reply, separators=(",", ":")))
         return child.returncode

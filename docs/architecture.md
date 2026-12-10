@@ -10,13 +10,13 @@ The supported operation has no model override or selectable permission profile. 
 
 ## Evidence and replies
 
-One newline-delimited JSON object on stdout per run, at most 384 bytes including newline. Help is human-readable. No agent stderr is forwarded. Branch on the JSON status and the dispatcher process code. The optional `exit_code` is the observed **acpx** exit code. The field does not describe the native coding CLI or any tools it ran.
+One UTF-8 JSON receipt on stdout per run, at most 384 bytes including the terminating newline. Routine runs have empty stderr. Help and doctor have their own output formats. If a receipt exceeds the budget, the optional ID and report path are omitted and the recorded classification and exit code are retained. Branch on the JSON status and the dispatcher process code. The optional `exit_code` is the observed **acpx** exit code. The field does not describe the native coding CLI or any tools it ran.
 
 | Status | Dispatcher exit | Required evidence and action |
 |---|---:|---|
 | completed | 0 | acpx exited zero, the parseable stream contained exactly one observed prompt and its matching JSON-RPC result was end_turn. Run the host verifier. |
 | failed | 1 | Preflight rejection, acpx permission denial (exit 5), a matching prompt error with exit 1, or a recognized incomplete turn with exit zero. Prior tool effects may remain. |
-| unknown | 2 | Missing, contradictory, malformed or oversized evidence, interrupted transport, unsupported stop reason, unclassified upstream exit or a report-write failure after launch. Reconcile the workspace before any new attempt. |
+| unknown | 2 | Missing, contradictory, malformed or oversized evidence, interrupted transport, unsupported stop reason, unclassified upstream exit or a report-write failure after launch. Reconcile process, workspace, Git, artifact, and external state as applicable before any new attempt. |
 
 A dropped dispatcher process or broken stdout can leave **no receipt**. Map that condition to unknown in the host. Receipt IDs are fresh per invocation. They have no resume, deduplication, polling or acceptance semantics. A preflight error has only status and error. A run normally adds `id` and `report`. When report storage fails after launch the path is omitted.
 
@@ -35,7 +35,7 @@ A dropped dispatcher process or broken stdout can leave **no receipt**. Map that
 
 ## What leaves the stream
 
-Rust drains stdout incrementally. The maximum NDJSON line is 1 MiB before its newline. A broken frame invalidates the stream and remaining bytes are drained. IDs are scoped to this foreground exchange. acpx JSON lacks direction metadata, so a peer request overlapping the observed prompt ID invalidates the stream. Notification text that happens to contain success markers has no effect. Only a known ACP stop reason can finish a prompt. This is a narrow parser for a pinned producer, not a full ACP validator.
+Rust drains stdout incrementally. The maximum NDJSON line is 1 MiB before its newline. A broken frame invalidates the stream and remaining bytes are drained. IDs are scoped to this foreground exchange. acpx JSON lacks direction metadata, so a request overlapping the prompt ID invalidates the stream, including a request still pending at prompt admission. Repeated envelope fields and repeated terminal fields are invalid. Notification text that happens to contain success markers has no effect. Only a known ACP stop reason can finish a prompt. This is a narrow parser for a pinned producer, not a full ACP validator.
 
 Each bounded report (maximum 8 KiB) stores the agent/task, acpx exit, stop reason, byte/event counts, stream validity, and up to 1,024 UTF-8 bytes of assistant text chunks in arrival order for the observed session. This prefix can include intermediate assistant text. It is not a summary, a claim of completion, or proof of correctness. `text_truncated` indicates a dropped suffix of accepted text. No raw transcript, thoughts, tool outputs, stderr or prompt file is archived by Rust. The agent can still quote sensitive material in its own text. Retrieve it explicitly. `task_verified` is always false. An independent host verifier can store its own verdict.
 
@@ -43,7 +43,7 @@ Each bounded report (maximum 8 KiB) stores the agent/task, acpx exit, stop reaso
 
 The [acpx session model](https://github.com/openclaw/acpx/blob/v0.23.0/docs/sessions.md) includes named, reattachable sessions and a queue owner. One-shot exec avoids that persistent workflow. An ACP session ID, an acpx local record ID and an adapter-native session ID can differ. None is used as a dispatcher receipt ID.
 
-The [upstream process lifecycle](https://github.com/openclaw/acpx/blob/v0.23.0/docs/runtime-process-lifecycle.md) describes cooperative cleanup with limits after owner death. Its [CLI exit codes](https://github.com/openclaw/acpx/blob/v0.23.0/docs/exit-codes.md) include timeout and interruption. No deadline, cancel, status, result or resume command is exposed here. A stalled launcher may block indefinitely. A process killed during work may leave live descendants, partial edits and an incomplete report. Enforce a deadline and process containment at the host boundary when needed. Limit concurrency externally and use independent workspaces. Repeating a task label starts new work.
+The [upstream process lifecycle](https://github.com/openclaw/acpx/blob/v0.23.0/docs/runtime-process-lifecycle.md) describes cooperative cleanup with limits after owner death. Its [CLI exit codes](https://github.com/openclaw/acpx/blob/v0.23.0/docs/exit-codes.md) include timeout and interruption. No deadline, cancel, status, result or resume command is exposed here. The version probe is capped at 256 stdout bytes and has a three-second read and exit deadline. A stalled execution can block indefinitely unless the host applies a deadline. A process killed during work may leave live descendants, partial edits and an incomplete report. Enforce a deadline and process containment at the host boundary when needed. Limit concurrency externally and use independent workspaces. Repeating a task label starts new work.
 
 ## Naming and distribution
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod doctor;
 mod events;
+mod version;
 
 use ErrorCode::*;
 use events::Evidence;
@@ -192,26 +193,14 @@ impl Host {
     }
 }
 fn check_version(host: &Host, exe: &Path) -> Res<()> {
-    let mut child = host
-        .command(exe)
-        .arg("--version")
-        .spawn()
-        .map_err(|_| BackendUnavailable)?;
-    let mut version = Vec::new();
-    let mut out = child.stdout.take().ok_or(BackendUnavailable)?;
-    let read = (&mut out).take(32).read_to_end(&mut version);
-    drop(out);
-    let status = child.wait().map_err(|_| BackendUnavailable)?;
-    if read.is_err()
-        || !status.success()
-        || version.strip_suffix(b"\n") != Some(ACPX_VERSION.as_bytes())
-    {
+    let bytes = version::read(host.command(exe)).map_err(|_| BackendUnavailable)?;
+    if bytes.as_deref().and_then(|b| b.strip_suffix(b"\n")) != Some(ACPX_VERSION.as_bytes()) {
         return Err(UnsupportedVersion);
     }
     Ok(())
 }
 
-fn artifact(home: &Path) -> Res<(String, File)> {
+fn artifact(home: &Path) -> Res<(tempfile::TempDir, File)> {
     let root = home.join(".agent-dispatcher");
     match DirBuilder::new().mode(0o700).create(&root) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(ArtifactUnavailable),
@@ -233,8 +222,7 @@ fn artifact(home: &Path) -> Res<(String, File)> {
         .mode(0o600)
         .open(dir.path().join("report.json"))
         .map_err(|_| ArtifactUnavailable)?;
-    let id = dir.keep().file_name().unwrap().to_str().unwrap().to_owned();
-    Ok((id, f))
+    Ok((dir, f))
 }
 
 fn outcome(code: Option<i32>, e: &Evidence) -> (Status, Option<ErrorCode>) {
@@ -271,7 +259,8 @@ fn run(r: Request) -> Res<Reply> {
     )
     .map_err(|_| ArtifactUnavailable)?;
     input.rewind().map_err(|_| ArtifactUnavailable)?;
-    let (id, mut file) = artifact(&h.home)?;
+    let (dir, mut file) = artifact(&h.home)?;
+    let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     let mut command = h.command(&exe);
     command.env("npm_config_offline", "true");
     match r.agent {
@@ -308,8 +297,10 @@ fn run(r: Request) -> Res<Reply> {
         .stdin(input)
         .spawn()
         .map_err(|_| BackendUnavailable)?;
-    let e = events::consume(BufReader::new(child.stdout.take().unwrap()))
-        .unwrap_or_else(|_| Evidence::invalid_stream());
+    let e = events::consume(BufReader::new(child.stdout.take().unwrap())).unwrap_or_else(|_| {
+        let _ = child.kill();
+        Evidence::invalid_stream()
+    });
     let code = child.wait().ok().and_then(|s| s.code());
     let (status, error) = outcome(code, &e);
     let report = serde_json::json!({
@@ -324,6 +315,7 @@ fn run(r: Request) -> Res<Reply> {
         && file.write_all(b"\n").is_ok()
         && file.sync_data().is_ok();
     Ok(if stored {
+        let _ = dir.keep();
         Reply {
             status,
             id: Some(id),
@@ -354,7 +346,7 @@ fn main() -> ExitCode {
     if args.as_ref().is_ok_and(|a| a == &["doctor"]) {
         return doctor::run();
     }
-    let reply = args
+    let mut reply = args
         .map_err(|_| InvalidRequest)
         .and_then(parse)
         .and_then(run)
@@ -370,15 +362,56 @@ fn main() -> ExitCode {
         Status::Failed => 1,
         Status::Unknown => 2,
     };
-    let mut bytes = serde_json::to_vec(&reply).unwrap();
-    bytes.push(b'\n');
-    if bytes.len() > MAX_REPLY {
-        let _ = io::stdout()
-            .write_all(b"{\"status\":\"unknown\",\"error\":\"EXECUTION_STATE_UNAVAILABLE\"}\n");
-        return ExitCode::from(2);
-    }
-    if io::stdout().write_all(&bytes).is_err() {
+    if io::stdout().write_all(&reply.encode()).is_err() {
         return ExitCode::from(2);
     }
     ExitCode::from(code)
+}
+
+impl Reply {
+    fn encode(&mut self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec(&*self).unwrap();
+        if bytes.len() >= MAX_REPLY {
+            // Keep the recorded outcome and code if an optional reference is too large.
+            self.report = None;
+            self.id = None;
+            bytes = serde_json::to_vec(&*self).unwrap();
+        }
+        bytes.push(b'\n');
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_budget_counts_utf8_and_preserves_classification() {
+        let mut reply = Reply {
+            status: Status::Unknown,
+            id: Some("exec-012345abcdef".into()),
+            error: Some(ExecutionStateUnavailable),
+            exit_code: Some(i32::MIN),
+            report: Some("exec-012345abcdef/report.json".into()),
+        };
+        let bytes = reply.encode();
+        assert!(bytes.len() <= MAX_REPLY && bytes.ends_with(b"\n"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
+            "exec-012345abcdef"
+        );
+
+        reply.report = Some("🦀\\\"\n".repeat(384));
+        reply.id = Some("x".repeat(384));
+        let bytes = reply.encode();
+        assert!(bytes.len() <= MAX_REPLY && bytes.ends_with(b"\n"));
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "status": "unknown", "error": "EXECUTION_STATE_UNAVAILABLE", "exit_code": i32::MIN
+            })
+        );
+    }
 }
