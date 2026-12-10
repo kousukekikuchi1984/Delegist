@@ -1,14 +1,7 @@
 //! Local installation checks. A version probe never sends an ACP prompt.
-use crate::{ACPX_VERSION, Agent, Host};
+use crate::{ACPX_VERSION, Agent, Host, version};
 use serde::Serialize;
-use std::{
-    env,
-    io::{Read, Seek},
-    path::Path,
-    process::{ExitCode, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{env, path::Path, process::ExitCode};
 
 const DEPENDENCIES: [(&str, &str); 5] = [
     ("node", "24.16.0"),
@@ -40,34 +33,7 @@ fn probe(host: &Host, cwd: &Path, executable: &str, expected: &str) -> Dependenc
         return DependencyStatus::Missing;
     };
     let result = (|| {
-        let mut output = tempfile::tempfile_in(&host.home).ok()?;
-        let mut child = host
-            .command(&exe)
-            .arg("--version")
-            .stdout(Stdio::from(output.try_clone().ok()?))
-            .spawn()
-            .ok()?;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        };
-        if !status.success() {
-            return None;
-        }
-        output.rewind().ok()?;
-        let mut text = String::new();
-        output.take(257).read_to_string(&mut text).ok()?;
-        if text.len() > 256 {
-            return None;
-        }
+        let text = String::from_utf8(version::read(host.command(&exe)).ok()??).ok()?;
         let version = text.trim();
         let version = match executable {
             "node" => version.strip_prefix('v').unwrap_or(version),

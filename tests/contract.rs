@@ -245,3 +245,57 @@ fn doctor_checks_only_versions() {
     assert!(!ready);
     assert_eq!(report["dependencies"][1]["status"], "version_mismatch");
 }
+
+#[test]
+fn version_probe_times_out_before_admitting_a_turn() {
+    let h = Host::new();
+    executable(
+        &h.bin.join("acpx"),
+        "if [ \"$1\" = --version ]; then exec /bin/sleep 30; fi\nprintf started > \"$HOME/started\"",
+    );
+    let start = std::time::Instant::now();
+    let (code, receipt) = h.call(&h.args(), "request");
+    assert_eq!(code, 1);
+    assert_eq!(receipt["error"], "UNSUPPORTED_VERSION");
+    assert!(start.elapsed() < std::time::Duration::from_secs(15));
+    assert!(!h.home.join("started").exists());
+}
+
+#[test]
+fn failed_spawn_discards_the_empty_report() {
+    let h = Host::new();
+    executable(&h.bin.join("acpx"), "/bin/rm \"$0\"\nprintf '0.23.0\\n'");
+    let (_, receipt) = h.call(&h.args(), "request");
+    assert_eq!(receipt["error"], "BACKEND_UNAVAILABLE");
+    assert!(
+        fs::read_dir(h.home.join(".agent-dispatcher"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn large_diagnostics_and_unexpected_exit_do_not_leak_or_complete() {
+    let h = Host::new();
+    h.backend("0.23.0", &format!(
+        "/usr/bin/yes PRIVATE_UPSTREAM_DIAGNOSTIC | /usr/bin/head -c 2097152 >&2\n/bin/cat <<'END'\n{SAMPLE}END\nkill -TERM $$"
+    ));
+    let (code, receipt) = h.call(&h.args(), "request");
+    assert_eq!(code, 2);
+    assert_eq!(receipt["status"], "unknown");
+    assert_eq!(receipt["error"], "EXECUTION_STATE_UNAVAILABLE");
+}
+
+#[test]
+fn duplicate_protocol_result_cannot_complete_even_on_exit_zero() {
+    let h = Host::new();
+    let wire = SAMPLE.replace(
+        r#""stopReason":"end_turn""#,
+        r#""stopReason":"refusal","stopReason":"end_turn""#,
+    );
+    h.backend("0.23.0", &format!("/bin/cat <<'END'\n{wire}END"));
+    let (code, receipt) = h.call(&h.args(), "request");
+    assert_eq!(code, 2);
+    assert_eq!(receipt["status"], "unknown");
+}
