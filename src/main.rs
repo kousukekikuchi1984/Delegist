@@ -1,15 +1,16 @@
 #![forbid(unsafe_code)]
+mod acp;
 mod doctor;
 mod events;
 mod version;
 
 use ErrorCode::*;
-use events::Evidence;
+use events::{Evidence, Stop};
 use serde::Serialize;
 use std::{
     env,
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, BufReader, Read, Seek, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -50,7 +51,6 @@ struct Reply {
     report: Option<String>,
 }
 type Res<T> = Result<T, ErrorCode>;
-const ACPX_VERSION: &str = "0.23.0";
 const HELP: &str = "delegist --version\ndelegist doctor\ndelegist run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
 const MAX_REPLY: usize = 384;
 
@@ -109,7 +109,7 @@ fn parse(args: Vec<String>) -> Res<Request> {
         return Err(InvalidRequest);
     }
     let cwd = fs::canonicalize(cwd).map_err(|_| InvalidRequest)?;
-    if !cwd.is_dir() || cwd.parent().is_none() {
+    if !cwd.is_dir() || cwd.parent().is_none() || cwd.to_str().is_none() {
         return Err(InvalidRequest);
     }
     let input: Box<dyn Read> = if file == "-" {
@@ -134,13 +134,6 @@ fn parse(args: Vec<String>) -> Res<Request> {
         cwd,
         prompt,
     })
-}
-
-fn absent(path: &Path) -> Res<()> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(UnsafeConfiguration),
-    }
 }
 
 // Resolve existing parent symlinks before creating any directories. Keep the
@@ -205,9 +198,6 @@ impl Host {
         {
             return Err(UnsafeConfiguration);
         }
-        for p in [cwd.join(".acpxrc.json"), home.join(".acpx/config.json")] {
-            absent(&p)?
-        }
         let path = env::var_os("PATH").ok_or(UnsafeConfiguration)?;
         let dirs: Vec<_> = env::split_paths(&path)
             .filter(|p| p.is_absolute())
@@ -241,14 +231,6 @@ impl Host {
         c
     }
 }
-fn check_version(host: &Host, exe: &Path) -> Res<()> {
-    let bytes = version::read(host.command(exe)).map_err(|_| BackendUnavailable)?;
-    if bytes.as_deref().and_then(|b| b.strip_suffix(b"\n")) != Some(ACPX_VERSION.as_bytes()) {
-        return Err(UnsupportedVersion);
-    }
-    Ok(())
-}
-
 fn artifact(root: &Path) -> Res<(tempfile::TempDir, File)> {
     DirBuilder::new()
         .recursive(true)
@@ -278,16 +260,35 @@ fn artifact(root: &Path) -> Res<(tempfile::TempDir, File)> {
     Ok((dir, f))
 }
 
-fn outcome(code: Option<i32>, e: &Evidence) -> (Status, Option<ErrorCode>) {
-    match code {
-        Some(5) => (Status::Failed, Some(PermissionDenied)),
-        Some(1) if !e.invalid && e.prompt_error => (Status::Failed, Some(AgentError)),
-        Some(0) if !e.invalid => match e.stop {
-            Some("end_turn") => (Status::Completed, None),
-            Some("cancelled") | None => (Status::Unknown, Some(ExecutionStateUnavailable)),
+#[derive(Clone, Copy)]
+enum OutcomeEvidence {
+    Clean,
+    PromptError,
+    Denied,
+    Other,
+}
+
+fn outcome(end: OutcomeEvidence, e: &Evidence) -> (Status, Option<ErrorCode>) {
+    match end {
+        OutcomeEvidence::Denied => (Status::Failed, Some(PermissionDenied)),
+        OutcomeEvidence::PromptError if !e.invalid && e.prompt_error => {
+            (Status::Failed, Some(AgentError))
+        }
+        OutcomeEvidence::Clean if !e.invalid => match e.stop {
+            Some(Stop::EndTurn) => (Status::Completed, None),
+            Some(Stop::Cancelled) | None => (Status::Unknown, Some(ExecutionStateUnavailable)),
             Some(_) => (Status::Failed, Some(IncompleteTurn)),
         },
         _ => (Status::Unknown, Some(ExecutionStateUnavailable)),
+    }
+}
+
+fn classify_exit(code: Option<i32>, e: &Evidence) -> OutcomeEvidence {
+    match code {
+        _ if e.denied => OutcomeEvidence::Denied,
+        Some(0 | 1) if e.prompt_error => OutcomeEvidence::PromptError,
+        Some(0) => OutcomeEvidence::Clean,
+        _ => OutcomeEvidence::Other,
     }
 }
 
@@ -311,29 +312,13 @@ fn execute(
     h: &Host,
     store: impl FnOnce(File, &serde_json::Value) -> bool,
 ) -> Res<Reply> {
-    let exe = h.binary("acpx", &r.cwd).ok_or(BackendUnavailable)?;
-    check_version(h, &exe)?;
-    let name = r.agent.launcher();
-    let bin = h.binary(name, &r.cwd).ok_or(AgentUnavailable)?;
-    // acpx splits this one option using its Unix command tokenizer. No shell is involved.
-    let path = bin.to_str().ok_or(UnsafeConfiguration)?;
-    let mut adapter = format!("'{}'", path.replace('\'', "'\\''"));
-    if name == "opencode" {
-        adapter.push_str(" acp")
-    }
-    // A seekable anonymous input avoids blocking on two full pipes. Encode one text block
-    // so an input that resembles an ACP content array remains literal text.
-    let mut input = tempfile::tempfile_in(&h.home).map_err(|_| ArtifactUnavailable)?;
-    serde_json::to_writer(
-        &mut input,
-        &serde_json::json!([{"type":"text","text":r.prompt}]),
-    )
-    .map_err(|_| ArtifactUnavailable)?;
-    input.rewind().map_err(|_| ArtifactUnavailable)?;
+    let bin = h
+        .binary(r.agent.launcher(), &r.cwd)
+        .ok_or(AgentUnavailable)?;
+    doctor::check(h, r.agent, &bin)?;
     let (dir, file) = artifact(&h.reports)?;
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
-    let mut command = h.command(&exe);
-    command.env("npm_config_offline", "true");
+    let mut command = h.command(&bin);
     match r.agent {
         Agent::Codex => {}
         Agent::Claude => {
@@ -342,43 +327,21 @@ fn execute(
         Agent::OpenCode => {
             command
                 .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
-                .env("OPENCODE_DISABLE_DEFAULT_PLUGINS", "true");
+                .env("OPENCODE_DISABLE_DEFAULT_PLUGINS", "true")
+                .arg("acp");
         }
     }
-    let mut child = command
-        .arg("--cwd")
-        .arg(&r.cwd)
-        .args([
-            "--agent",
-            &adapter,
-            "--deny-all",
-            "--non-interactive-permissions",
-            "fail",
-            "--no-fs",
-            "--no-terminal",
-            "--prompt-retries",
-            "0",
-            "--format",
-            "json",
-            "--json-strict",
-            "exec",
-            "--file",
-            "-",
-        ])
-        .stdin(input)
+    let child = command
+        .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| BackendUnavailable)?;
-    let e = events::consume(BufReader::new(child.stdout.take().unwrap())).unwrap_or_else(|_| {
-        let _ = child.kill();
-        Evidence::invalid_stream()
-    });
-    let code = child.wait().ok().and_then(|s| s.code());
-    let (status, error) = outcome(code, &e);
+    let (code, e) = acp::turn(child, &r.cwd, &r.prompt);
+    let (status, error) = outcome(classify_exit(code, &e), &e);
     let report = serde_json::json!({
-        "version":1, "agent":r.agent, "task":r.task, "status":status, "error":error,
-        "acpx_exit":code, "upstream_bytes":e.bytes, "events":e.events,
-        "invalid_stream":e.invalid, "stop_reason":e.stop, "untrusted_text_prefix":e.preview,
-        "text_truncated":e.truncated, "task_verified":false
+        "version":2, "agent":r.agent, "task":r.task, "status":status, "error":error,
+        "adapter_exit":code, "upstream_bytes":e.bytes, "events":e.events,
+        "invalid_stream":e.invalid, "stop_reason":e.stop.as_ref().map(Stop::label),
+        "untrusted_text_prefix":e.preview, "text_truncated":e.truncated, "task_verified":false
     });
     let report_path = format!("{id}/report.json");
     Ok(if store(file, &report) {
@@ -488,7 +451,7 @@ mod tests {
     fn report_write_failure_overrides_terminal_evidence() {
         use rustix::io::Errno;
 
-        let fixture = include_str!("../tests/fixtures/acpx-0.23.0.ndjson");
+        let functions = include_str!("../tests/fixtures/acp-functions.sh");
         for (exit, fault, expected_status, expected_error, expected_code) in [
             (
                 0,
@@ -526,22 +489,22 @@ mod tests {
                 path: home.clone().into_os_string(),
                 home,
             };
-            let backend = host.home.join("acpx");
+            let backend = host.home.join("codex-acp");
+            let turn = if exit == 0 {
+                "complete"
+            } else {
+                "permission_request"
+            };
             fs::write(
                 &backend,
                 format!(
-                    "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '0.23.0\\n'; exit 0; fi\n\
-                     printf 'launch\\n' >> \"$HOME/launches\"\n\
-                     /bin/cat <<'END'\n{fixture}END\nexit {exit}\n"
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '2.13.0\\n'; exit 0; fi\n\
+                     {functions}\n                     printf 'launch\\n' >> \"$HOME/launches\"\n\
+                     handshake\n{turn}\nexit {exit}\n"
                 ),
             )
             .unwrap();
             fs::set_permissions(&backend, fs::Permissions::from_mode(0o700)).unwrap();
-            // The fake acpx supplies the recorded exchange without invoking the launcher.
-            let adapter = host.home.join("codex-acp");
-            fs::write(&adapter, "#!/bin/sh\nexit 99\n").unwrap();
-            fs::set_permissions(&adapter, fs::Permissions::from_mode(0o700)).unwrap();
-
             let receipt = execute(
                 Request {
                     agent: Agent::Codex,
@@ -552,8 +515,11 @@ mod tests {
                 &host,
                 |file, report| {
                     assert_eq!(fs::read_to_string(&launches).unwrap(), "launch\n");
-                    assert_eq!(report["acpx_exit"], exit);
-                    assert_eq!(report["stop_reason"], "end_turn");
+                    assert_eq!(report["adapter_exit"], exit);
+                    assert_eq!(
+                        report["stop_reason"],
+                        if exit == 0 { "end_turn" } else { "cancelled" }
+                    );
                     assert_eq!(
                         report["status"],
                         if exit == 0 { "completed" } else { "failed" }
@@ -596,6 +562,39 @@ mod tests {
                 let report: serde_json::Value = serde_json::from_slice(&saved).unwrap();
                 assert_eq!(report["status"], expected_status);
             }
+        }
+    }
+
+    #[test]
+    fn classifier_matches_the_formal_outcome_vectors() {
+        for row in include_str!("../tests/fixtures/formal-outcomes.tsv").lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [exit, terminal, validity, expected_status, expected_error] = fields[..] else {
+                panic!("invalid outcome vector {row:?}");
+            };
+            // These values label abstract model states, independently of OS process codes.
+            let end = match exit {
+                "0" => OutcomeEvidence::Clean,
+                "1" => OutcomeEvidence::PromptError,
+                "5" => OutcomeEvidence::Denied,
+                _ => OutcomeEvidence::Other,
+            };
+            let evidence = Evidence {
+                invalid: validity == "invalid",
+                prompt_error: terminal == "prompt_error",
+                stop: match terminal {
+                    "absent" | "prompt_error" => None,
+                    label => Some(serde_json::from_value(serde_json::json!(label)).unwrap()),
+                },
+                ..Evidence::default()
+            };
+            let (status, error) = outcome(end, &evidence);
+            assert_eq!(serde_json::json!(status), expected_status, "{row}");
+            assert_eq!(
+                serde_json::json!(error).as_str(),
+                (expected_error != "-").then_some(expected_error),
+                "{row}"
+            );
         }
     }
 

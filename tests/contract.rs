@@ -26,9 +26,6 @@ impl Host {
         for path in [&home, &bin, &work] {
             fs::create_dir(path).unwrap()
         }
-        for name in ["codex-acp", "claude-agent-acp", "opencode"] {
-            executable(&bin.join(name), "exit 90")
-        }
         Self {
             _tmp: tmp,
             home,
@@ -44,10 +41,19 @@ impl Host {
         })
     }
     fn backend(&self, ver: &str, body: &str) {
+        self.adapter("codex-acp", ver, body);
+    }
+    fn adapter(&self, name: &str, ver: &str, body: &str) {
+        let functions = include_str!("fixtures/acp-functions.sh");
         executable(
-            &self.bin.join("acpx"),
-            &format!("if [ \"$1\" = --version ]; then printf '%s\\n' '{ver}'; exit 0; fi\n{body}"),
+            &self.bin.join(name),
+            &format!(
+                "if [ \"$1\" = --version ]; then printf '%s\\n' '{ver}'; exit 0; fi\n{functions}\n{body}"
+            ),
         )
+    }
+    fn message(&self, file: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.home.join(file)).unwrap()).unwrap()
     }
     fn args(&self) -> Vec<&str> {
         vec![
@@ -86,68 +92,129 @@ impl Host {
         )
     }
 }
-const SAMPLE: &str = include_str!("fixtures/acpx-0.23.0.ndjson");
 #[test]
 fn argv_and_private_artifact() {
     let h = Host::new();
-    h.backend("0.23.0",&format!("test -z \"$SECRET_SENTINEL\" || exit 1\nprintf '%s\\n' \"$@\" > \"$HOME/argv\"\n/bin/cat > \"$HOME/input\"\nprintf 'secret-stderr' >&2\n/bin/cat <<'END'\n{SAMPLE}END"));
-    for (agent, bin, suffix) in [
-        ("codex", "codex-acp", ""),
-        ("claude", "claude-agent-acp", ""),
-        ("opencode", "opencode", " acp"),
+    for (agent, bin, version, expected_args) in [
+        ("codex", "codex-acp", "2.13.0", ""),
+        ("claude", "claude-agent-acp", "0.116.0", ""),
+        ("opencode", "opencode", "1.19.6", "acp"),
     ] {
+        h.adapter(
+            bin,
+            version,
+            r#"
+            test -z "$SECRET_SENTINEL" || exit 1
+            printf '%s' "$*" > "$HOME/argv"
+            printf 'secret-stderr' >&2
+            handshake
+            complete
+        "#,
+        );
         let mut args = h.args();
         args[2] = agent;
-        let (rc, v) = h.call(&args, "[$HOME]; --approve-all");
-        assert_eq!(rc, 0);
+        let prompt = r#"[{"type":"text","text":"$HOME"}]; --approve-all"#;
+        let (rc, v) = h.call(&args, prompt);
+        assert_eq!(rc, 0, "{v}");
         assert_eq!(v["status"], "completed");
         assert!(!v.to_string().contains("Found"));
-        let cmd = fs::read_to_string(h.home.join("argv")).unwrap();
-        let argv: Vec<_> = cmd.lines().collect();
-        let expected_adapter = format!(
-            "'{}'{suffix}",
-            h.bin
-                .canonicalize()
-                .unwrap()
-                .join(bin)
-                .display()
-                .to_string()
-                .replace('\'', "'\\''")
-        );
         assert_eq!(
-            argv,
-            [
-                "--cwd",
-                h.work.canonicalize().unwrap().to_str().unwrap(),
-                "--agent",
-                &expected_adapter,
-                "--deny-all",
-                "--non-interactive-permissions",
-                "fail",
-                "--no-fs",
-                "--no-terminal",
-                "--prompt-retries",
-                "0",
-                "--format",
-                "json",
-                "--json-strict",
-                "exec",
-                "--file",
-                "-"
-            ]
+            fs::read_to_string(h.home.join("argv")).unwrap(),
+            expected_args
         );
-        let sent: Value = serde_json::from_slice(&fs::read(h.home.join("input")).unwrap()).unwrap();
-        assert_eq!(sent[0]["text"], "[$HOME]; --approve-all");
+        let init = h.message("initialize");
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(init["params"]["protocolVersion"], 1);
+        assert_eq!(
+            init["params"]["clientCapabilities"],
+            serde_json::json!({
+                "terminal": false, "fs": {"readTextFile": false, "writeTextFile": false}
+            })
+        );
+        let session = h.message("session");
+        assert_eq!(session["method"], "session/new");
+        assert_eq!(
+            session["params"]["cwd"],
+            h.work.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(session["params"]["mcpServers"], serde_json::json!([]));
+        let request = h.message("prompt");
+        assert_eq!(request["method"], "session/prompt");
+        assert_eq!(request["params"]["sessionId"], "fixture");
+        assert_eq!(
+            request["params"]["prompt"],
+            serde_json::json!([{"type":"text","text":prompt}])
+        );
         let path = h.report_root().join(v["report"].as_str().unwrap());
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         let report: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report["version"], 2);
+        assert_eq!(report["adapter_exit"], 0);
         assert_eq!(report["task_verified"], false);
         assert_eq!(report["untrusted_text_prefix"], "Found one match.");
     }
 }
+
+#[test]
+fn one_large_prompt_is_sent_as_literal_text() {
+    let h = Host::new();
+    h.backend(
+        "2.13.0",
+        "handshake; complete; if IFS= read -r extra; then exit 99; fi",
+    );
+    let text = format!("literal:{}", "\0\n".repeat(20_000));
+    let (code, receipt) = h.call(&h.args(), &text);
+    assert_eq!(code, 0, "{receipt}");
+    assert_eq!(h.message("prompt")["params"]["prompt"][0]["text"], text);
+}
+
+#[test]
+fn permission_denial_is_a_local_action_even_when_request_ids_overlap() {
+    let host = Host::new();
+    host.backend("2.13.0", "handshake; permission_request");
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 1);
+    assert_eq!(receipt["error"], "PERMISSION_DENIED");
+    assert_eq!(receipt["exit_code"], 0);
+    assert_eq!(
+        host.message("permission"),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "result": {"outcome":{"outcome":"cancelled"}}
+        })
+    );
+    assert_eq!(
+        host.message("cancel"),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/cancel", "params":{"sessionId":"fixture"}
+        })
+    );
+}
+
+#[test]
+fn filesystem_and_terminal_requests_cannot_invoke_client_services() {
+    let host = Host::new();
+    host.backend(
+        "2.13.0",
+        r#"
+        handshake
+        for method in fs/write_text_file terminal/create; do
+            printf '{"jsonrpc":"2.0","id":"agent","method":"%s","params":{}}\n' "$method"
+            IFS= read -r message || exit 90
+            printf '%s\n' "$message" > "$HOME/${method%%/*}-rejected"
+        done
+        complete
+    "#,
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 0, "{receipt}");
+    for response in ["fs-rejected", "terminal-rejected"] {
+        assert_eq!(host.message(response)["error"]["code"], -32601);
+    }
+}
+
 #[test]
 fn preflight_errors() {
     let h = Host::new();
@@ -167,20 +234,17 @@ fn preflight_errors() {
         h.call(&h.args(), &"x".repeat(65537)).1["error"],
         "INVALID_REQUEST"
     );
-    assert_eq!(h.call(&h.args(), "x").1["error"], "BACKEND_UNAVAILABLE");
-    h.backend("0.24.0", "exit 99");
+    assert_eq!(h.call(&h.args(), "x").1["error"], "AGENT_UNAVAILABLE");
+    h.backend("2.13.1", "exit 99");
     assert_eq!(h.call(&h.args(), "x").1["error"], "UNSUPPORTED_VERSION");
-    h.backend("0.23.0", "exit 99");
+    h.backend("2.13.0", "exit 99");
     fs::remove_file(h.bin.join("codex-acp")).unwrap();
     assert_eq!(h.call(&h.args(), "x").1["error"], "AGENT_UNAVAILABLE");
 }
 #[test]
-fn config_and_artifact_links_fail_closed() {
+fn artifact_links_fail_closed() {
     let h = Host::new();
-    h.backend("0.23.0", "printf launched > \"$HOME/launched\"; exit 99");
-    symlink(h.work.join("missing"), h.work.join(".acpxrc.json")).unwrap();
-    assert_eq!(h.call(&h.args(), "x").1["error"], "UNSAFE_CONFIGURATION");
-    fs::remove_file(h.work.join(".acpxrc.json")).unwrap();
+    h.backend("2.13.0", "printf launched > \"$HOME/launched\"; exit 99");
     fs::create_dir_all(h.report_root().parent().unwrap()).unwrap();
     symlink(&h.work, h.report_root()).unwrap();
     let (code, receipt) = h.call(&h.args(), "x");
@@ -199,21 +263,30 @@ fn uncertain_and_failed_turns() {
         ("exit 3", 2, "EXECUTION_STATE_UNAVAILABLE"),
         ("exit 130", 2, "EXECUTION_STATE_UNAVAILABLE"),
         ("exit 1", 2, "EXECUTION_STATE_UNAVAILABLE"),
-        ("exit 5", 1, "PERMISSION_DENIED"),
+        ("exit 5", 2, "EXECUTION_STATE_UNAVAILABLE"),
     ] {
-        h.backend("0.23.0", body);
+        h.backend("2.13.0", body);
         let (actual, v) = h.call(&h.args(), "x");
         assert_eq!(actual, rc);
         assert_eq!(v["error"], err);
     }
-    h.backend(
-        "0.23.0",
-        &format!(
-            "/bin/cat <<'END'\n{}END",
-            SAMPLE.replace("end_turn", "max_tokens")
+    for (body, error) in [
+        (
+            r#"handshake; printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"max_tokens"}}'"#,
+            "INCOMPLETE_TURN",
         ),
-    );
-    assert_eq!(h.call(&h.args(), "x").1["error"], "INCOMPLETE_TURN");
+        (
+            r#"handshake; printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"private"}}'"#,
+            "AGENT_ERROR",
+        ),
+    ] {
+        let (code, receipt) = {
+            h.backend("2.13.0", body);
+            h.call(&h.args(), "x")
+        };
+        assert_eq!(code, 1, "{receipt}");
+        assert_eq!(receipt["error"], error);
+    }
 }
 
 #[test]
@@ -237,10 +310,8 @@ fn doctor_checks_only_versions() {
     assert_eq!(report["dependencies"][0]["status"], "missing");
     assert_eq!(report["permissions"]["os_isolation"], "external_unverified");
     for (name, version) in [
-        ("node", "v24.16.0"),
-        ("acpx", "0.23.0"),
-        ("codex-acp", "@agentclientprotocol/codex-acp 1.1.5"),
-        ("claude-agent-acp", "0.95.0"),
+        ("codex-acp", "@agentclientprotocol/codex-acp 2.13.0"),
+        ("claude-agent-acp", "0.116.0"),
         ("opencode", "1.19.6"),
     ] {
         executable(
@@ -253,23 +324,23 @@ fn doctor_checks_only_versions() {
     let (ready, report) = diagnose();
     assert!(ready);
     assert_eq!(report["live_inference"], "unchecked");
-    host.backend("0.24.0", "exit 90");
+    host.backend("2.13.1", "exit 90");
     let (ready, report) = diagnose();
     assert!(!ready);
-    assert_eq!(report["dependencies"][1]["status"], "version_mismatch");
+    assert_eq!(report["dependencies"][0]["status"], "version_mismatch");
 }
 
 #[test]
 fn version_probe_times_out_before_admitting_a_turn() {
     let h = Host::new();
     executable(
-        &h.bin.join("acpx"),
+        &h.bin.join("codex-acp"),
         "if [ \"$1\" = --version ]; then exec /bin/sleep 30; fi\nprintf started > \"$HOME/started\"",
     );
     let start = std::time::Instant::now();
     let (code, receipt) = h.call(&h.args(), "request");
     assert_eq!(code, 1);
-    assert_eq!(receipt["error"], "UNSUPPORTED_VERSION");
+    assert_eq!(receipt["error"], "BACKEND_UNAVAILABLE");
     assert!(start.elapsed() < std::time::Duration::from_secs(15));
     assert!(!h.home.join("started").exists());
 }
@@ -277,7 +348,10 @@ fn version_probe_times_out_before_admitting_a_turn() {
 #[test]
 fn failed_spawn_discards_the_empty_report() {
     let h = Host::new();
-    executable(&h.bin.join("acpx"), "/bin/rm \"$0\"\nprintf '0.23.0\\n'");
+    executable(
+        &h.bin.join("codex-acp"),
+        "/bin/rm \"$0\"\nprintf '2.13.0\\n'",
+    );
     let (_, receipt) = h.call(&h.args(), "request");
     assert_eq!(receipt["error"], "BACKEND_UNAVAILABLE");
     assert!(fs::read_dir(h.report_root()).unwrap().next().is_none());
@@ -286,9 +360,7 @@ fn failed_spawn_discards_the_empty_report() {
 #[test]
 fn large_diagnostics_and_unexpected_exit_do_not_leak_or_complete() {
     let h = Host::new();
-    h.backend("0.23.0", &format!(
-        "/usr/bin/yes PRIVATE_UPSTREAM_DIAGNOSTIC | /usr/bin/head -c 2097152 >&2\n/bin/cat <<'END'\n{SAMPLE}END\nkill -TERM $$"
-    ));
+    h.backend("2.13.0", "handshake; /usr/bin/yes PRIVATE_UPSTREAM_DIAGNOSTIC | /usr/bin/head -c 2097152 >&2; complete; kill -TERM $$");
     let (code, receipt) = h.call(&h.args(), "request");
     assert_eq!(code, 2);
     assert_eq!(receipt["status"], "unknown");
@@ -296,16 +368,39 @@ fn large_diagnostics_and_unexpected_exit_do_not_leak_or_complete() {
 }
 
 #[test]
-fn duplicate_protocol_result_cannot_complete_even_on_exit_zero() {
+fn malformed_oversized_and_mismatched_frames_cannot_complete() {
     let h = Host::new();
-    let wire = SAMPLE.replace(
-        r#""stopReason":"end_turn""#,
-        r#""stopReason":"refusal","stopReason":"end_turn""#,
+    for body in [
+        "handshake; complete; complete",
+        "handshake; exit 0",
+        "handshake; /usr/bin/yes | /usr/bin/tr -d '\\n' | /usr/bin/head -c 1048577",
+        r#"handshake; printf '%s' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
+        r#"handshake; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'"#,
+        r#"handshake; printf '%s\n' '{"jsonrpc":"2.0","id":1,"id":2,"result":{"stopReason":"end_turn"}}'"#,
+        r#"handshake; printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"unrecognized"}}'"#,
+        r#"handshake; printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"refusal","stopReason":"end_turn"}}'"#,
+    ] {
+        h.backend("2.13.0", body);
+        let (code, receipt) = h.call(&h.args(), "request");
+        assert_eq!(code, 2, "{body}: {receipt}");
+        assert_eq!(receipt["status"], "unknown");
+    }
+}
+
+#[test]
+fn incompatible_protocol_never_receives_a_prompt() {
+    let host = Host::new();
+    host.backend(
+        "2.13.0",
+        r#"
+        IFS= read -r request || exit 90
+        printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":2}}'
+        if IFS= read -r request; then printf '%s' "$request" > "$HOME/unexpected"; fi
+    "#,
     );
-    h.backend("0.23.0", &format!("/bin/cat <<'END'\n{wire}END"));
-    let (code, receipt) = h.call(&h.args(), "request");
-    assert_eq!(code, 2);
-    assert_eq!(receipt["status"], "unknown");
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2, "{receipt}");
+    assert!(!host.home.join("unexpected").exists());
 }
 
 #[test]
@@ -324,7 +419,7 @@ fn reports_cannot_resolve_into_the_workspace() {
 #[test]
 fn linux_artifacts_respect_absolute_xdg_data_home() {
     let h = Host::new();
-    h.backend("0.23.0", &format!("/bin/cat <<'END'\n{SAMPLE}END"));
+    h.backend("2.13.0", "handshake; complete");
     let data = h.home.join("explicit xdg data");
     let output = Command::new(env!("CARGO_BIN_EXE_delegist"))
         .args(h.args())
@@ -350,77 +445,12 @@ fn linux_artifacts_respect_absolute_xdg_data_home() {
 }
 
 #[test]
-fn formal_outcome_vectors_at_the_cli_boundary() {
-    let (prefix, _) = SAMPLE.trim_end().rsplit_once('\n').unwrap();
-    for row in include_str!("fixtures/formal-outcomes.tsv").lines() {
-        let fields: Vec<_> = row.split('\t').collect();
-        let [exit, terminal, validity, status, error] = fields[..] else {
-            panic!("invalid outcome vector {row:?}");
-        };
-        let response = match terminal {
-            "absent" => String::new(),
-            "prompt_error" => {
-                r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"private"}}"#.to_owned()
-            }
-            reason => serde_json::json!({
-                "jsonrpc": "2.0", "id": 2, "result": {"stopReason": reason}
-            })
-            .to_string(),
-        };
-        let invalid = match validity {
-            "valid" => "",
-            "invalid" => "{malformed\n",
-            _ => panic!("invalid stream validity in {row:?}"),
-        };
-        let response = if response.is_empty() {
-            response
-        } else {
-            format!("{response}\n")
-        };
-        let exit = if exit == "signal" {
-            "kill -TERM $$".to_owned()
-        } else {
-            format!("exit {}", exit.parse::<u8>().unwrap())
-        };
-
-        let host = Host::new();
-        host.backend(
-            "0.23.0",
-            &format!(
-                "printf 'launch\\n' >> \"$HOME/launches\"\n/bin/cat <<'END'\n{prefix}\n{invalid}{response}END\n{exit}"
-            ),
-        );
-        let (code, receipt) = host.call(&host.args(), "request");
-        assert_eq!(receipt["status"], status, "{row}");
-        assert_eq!(
-            receipt["error"].as_str(),
-            (error != "-").then_some(error),
-            "{row}"
-        );
-        assert_eq!(
-            code,
-            match status {
-                "completed" => 0,
-                "failed" => 1,
-                "unknown" => 2,
-                _ => panic!("unexpected status in {row:?}"),
-            },
-            "{row}"
-        );
-        assert_eq!(
-            fs::read_to_string(host.home.join("launches")).unwrap(),
-            "launch\n",
-            "{row}"
-        );
-    }
-}
-
-#[test]
 fn interrupted_parent_can_leave_a_live_descendant() {
     let host = Host::new();
     host.backend(
-        "0.23.0",
+        "2.13.0",
         r#"
+        handshake
         (
             for _ in 1 2 3 4 5 6 7 8 9 10; do
                 if [ -e "$HOME/release-descendant" ]; then

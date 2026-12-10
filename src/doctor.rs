@@ -1,15 +1,19 @@
 //! Local installation checks. A version probe never sends an ACP prompt.
-use crate::{ACPX_VERSION, Agent, Host, version};
+use crate::{Agent, ErrorCode, Host, Res, version};
 use serde::Serialize;
 use std::{env, path::Path, process::ExitCode};
 
-const DEPENDENCIES: [(&str, &str); 5] = [
-    ("node", "24.16.0"),
-    ("acpx", ACPX_VERSION),
-    (Agent::Codex.launcher(), "1.1.5"),
-    (Agent::Claude.launcher(), "0.95.0"),
-    (Agent::OpenCode.launcher(), "1.19.6"),
-];
+const AGENTS: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::OpenCode];
+
+impl Agent {
+    const fn pinned_version(self) -> &'static str {
+        match self {
+            Self::Codex => "2.13.0",
+            Self::Claude => "0.116.0",
+            Self::OpenCode => "1.19.6",
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,23 +32,20 @@ struct Dependency {
     status: DependencyStatus,
 }
 
-fn probe(host: &Host, cwd: &Path, executable: &str, expected: &str) -> DependencyStatus {
-    let Some(exe) = host.binary(executable, cwd) else {
-        return DependencyStatus::Missing;
-    };
+fn probe(host: &Host, agent: Agent, exe: &Path) -> DependencyStatus {
     let result = (|| {
-        let text = String::from_utf8(version::read(host.command(&exe)).ok()??).ok()?;
+        let text = String::from_utf8(version::read(host.command(exe)).ok()??).ok()?;
         let version = text.trim();
-        let version = match executable {
-            "node" => version.strip_prefix('v').unwrap_or(version),
-            // Some Codex ACP versions prefix their version with the binary name.
-            "codex-acp" => version
-                .strip_prefix("@agentclientprotocol/codex-acp ")
-                .or_else(|| version.strip_prefix("codex-acp "))
-                .unwrap_or(version),
-            _ => version,
-        };
-        Some(if version == expected {
+        let version = version
+            .strip_prefix(agent.launcher())
+            .and_then(|suffix| suffix.strip_prefix(' '))
+            .or_else(|| match agent {
+                Agent::Codex => version.strip_prefix("@agentclientprotocol/codex-acp "),
+                _ => None,
+            })
+            .unwrap_or(version);
+        let version = version.strip_prefix('v').unwrap_or(version);
+        Some(if version == agent.pinned_version() {
             DependencyStatus::Match
         } else {
             DependencyStatus::VersionMismatch
@@ -53,20 +54,31 @@ fn probe(host: &Host, cwd: &Path, executable: &str, expected: &str) -> Dependenc
     result.unwrap_or(DependencyStatus::ProbeFailed)
 }
 
+pub fn check(host: &Host, agent: Agent, exe: &Path) -> Res<()> {
+    match probe(host, agent, exe) {
+        DependencyStatus::Match => Ok(()),
+        DependencyStatus::VersionMismatch => Err(ErrorCode::UnsupportedVersion),
+        _ => Err(ErrorCode::BackendUnavailable),
+    }
+}
+
 pub fn run() -> ExitCode {
     let os = env::consts::OS;
     let arch = env::consts::ARCH;
     let supported = matches!(os, "linux" | "macos") && matches!(arch, "x86_64" | "aarch64");
     let cwd = env::current_dir().and_then(|dir| dir.canonicalize()).ok();
     let host = cwd.as_ref().and_then(|dir| Host::new(dir).ok());
-    let dependencies = DEPENDENCIES.map(|(executable, pinned_version)| {
+    let dependencies = AGENTS.map(|agent| {
+        let executable = agent.launcher();
         let status = match (&host, &cwd) {
-            (Some(host), Some(cwd)) => probe(host, cwd, executable, pinned_version),
+            (Some(host), Some(cwd)) => host
+                .binary(executable, cwd)
+                .map_or(DependencyStatus::Missing, |exe| probe(host, agent, &exe)),
             _ => DependencyStatus::EnvironmentRejected,
         };
         Dependency {
             executable,
-            pinned_version,
+            pinned_version: agent.pinned_version(),
             status,
         }
     });

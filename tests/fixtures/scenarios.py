@@ -98,3 +98,17 @@ def upstream_stdout(case):
 
 def upstream_stderr(case):
     return b"untrusted diagnostic\n" * 1024 if case == "verbose" else b""
+
+
+def native_setup():
+    return (
+        lines([event(id=0, result={"protocolVersion": 1})]).encode(),
+        lines([event(id=1, result={"sessionId": "fixture"})]).encode(),
+    )
+
+
+def native_prompt_stdout(case):
+    # Group C exchanges real ACP messages with the mock peer. Only the
+    # peer's responses and notifications travel on the measured input pipe.
+    wire = upstream_stdout(case).split(b"\n", 1)[1]
+    return wire.replace(b'"id":1', b'"id":2')
