@@ -50,22 +50,31 @@ for line in sys.stdin:
                 "optionId": "deny",
             } or outcome == {"outcome": "cancelled"}
             Path("denial-observed").write_text("mock received denial")
-        print(
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {
-                        "sessionId": "fixture",
-                        "update": {
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": {"type": "text", "text": "Found one match."},
+        text = msg["params"]["prompt"][0]["text"]
+        if text in ("short", "verbose"):
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from scenarios import frames
+
+            for update in frames(text):
+                if update.get("method") == "session/update":
+                    print(json.dumps(update), flush=True)
+        else:
+            print(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "fixture",
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "Found one match."},
+                            },
                         },
-                    },
-                }
-            ),
-            flush=True,
-        )
+                    }
+                ),
+                flush=True,
+            )
         result = {"stopReason": "end_turn"}
     else:
         continue

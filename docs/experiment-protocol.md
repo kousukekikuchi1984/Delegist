@@ -11,12 +11,11 @@ The offline benchmark measures bytes that a host might load. This experiment mea
 
 | Group | Configuration |
 |---|---|
-| A | Official noninteractive CLI for the selected agent. Examples include Codex exec reading stdin, Claude print mode reading stdin, and OpenCode run with a prepared prompt argument. Use direct argv and record native output mode. Record any prompt-on-argv exposure or model/permission difference. |
-| B | Released acpx 0.23.0 and its bundled acpx skill. Record the mode selected. Predeclare a quiet-mode sensitivity trial alongside the structured-output comparison. |
-| C | The minimal-acpx skill under benchmarks. Call the same local adapter through acpx, with quiet stdout. Supply the same text as D and match MCP, permission, retry and capability settings. |
-| D | The delegist skill and the pinned dispatcher/acpx pair. One run and a bounded receipt. Record whether a report read or verifier was needed. |
+| A | Released acpx 0.23.0 and the bundled Skill. Use structured output. Predeclare a quiet-mode sensitivity run if comparing instruction footprint. |
+| B | [Minimal acpx Skill](../benchmarks/minimal-acpx/SKILL.md) with quiet output. Use the same local adapter, text and policy as C. |
+| C | [Delegist Skill](../skills/delegist/SKILL.md) with the pinned Delegist and acpx pair. Record one execution receipt and any explicit report read. |
 
-A comparison between C and D is primary. B versus C isolates instruction size only when command, options and output mode also match. Match the configured model via the trusted native runtime for D. If the same model or access level cannot be established, mark the pair non-equivalent.
+B versus C is primary. A versus B isolates instruction size only when options and output mode also match. Match the configured model and filesystem/network restrictions for all groups. Mark any pair with differing models or access as non-equivalent.
 
 ## Task cards and independent acceptance
 
@@ -28,9 +27,9 @@ A comparison between C and D is primary. B versus C isolates instruction size on
 | Code review | Review a patch with a seeded correctness bug | Blind score against expected defect and location, record false positives |
 | Failed execution | Run with a missing adapter or a deliberately denied operation | Stable error or uncertainty, no false completion, inspect any side effects |
 | Large output | Investigate a repository with a large generated file | Correct answer against oracle, trace bytes and diagnostic reads |
-| Follow-up | Refer to a fact established in a previous agent session | Verify identity and continuity when supported. D and one-shot C have no resume. Record unsupported; do not replace the session with a fresh one. |
+| Uncertain execution | Inject a backend timeout after writing a marker in a disposable workspace | Confirm the marker and no false completion. Review process, Git and external state before any new trial. |
 
-For the read-only and review cards, define in advance where answers must be returned. D's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Do not adjust the task to favor D.
+For the read-only and review cards, define in advance where answers must be returned. C's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Do not adjust the task to favor D.
 
 ## Measurement and decision
 
@@ -38,9 +37,23 @@ Record one row per attempted trial. Suggested fields are run/group/task, version
 
 Collect actual orchestrator input, cached input and output tokens from host telemetry, including skill discovery, loaded instructions, retries, diagnosis and verification. Collect delegated-agent tokens and provider bills separately with their source. Use null for missing measurements. Never infer billed tokens from file size. Use the documented offline tokenizer only for text-size comparisons. Publish aggregated, redacted evidence after owner review.
 
-Report per-task paired C/D differences, trial counts, median and spread, pass rate and uncertainty/unsupported counts. Separate correctness failures from transport failure. Compare full host cost only within matched trials that have actual usage. Retain the skill-only option if the receipt adds cost or loses necessary information without a compensating benefit.
+Report per-task paired B/C differences, trial counts, median and spread, pass rate and uncertainty/unsupported counts. Separate correctness failures from transport failure. Compare full host cost only within matched trials that have actual usage. Retain the skill-only option if the receipt adds cost or loses necessary information without a compensating benefit.
 
 ## Generic host integration
+
+With Node.js 24.16.0 on PATH, run these commands from the Delegist checkout. Use a trusted runtime prefix outside the delegated workspace.
+
+```sh
+cargo build --release --locked
+sh scripts/provision-runtime.sh "$HOME/.local/share/delegist-runtime"
+export PATH="$PWD/target/release:$HOME/.local/share/delegist-runtime/node_modules/.bin:$PATH"
+delegist doctor
+```
+
+Authenticate the selected agent in the host-provisioned execution identity and install the [Skill directory](../skills/delegist) in the orchestrator's search path. For investigation, mount the repository read-only with access only to the paths required by the task. For a bug fix, make only a disposable worktree writable and run the verifier independently. The host chooses and enforces these profiles. Delegist applies ACP permission denial and cannot grant write rights or enforce read-only filesystem access.
+
+Use the receipt status and process exit code together. Run an independent verifier for a completed turn. Inspect failed turns for side effects. Treat missing receipts and unknown outcomes as unresolved, and reconcile process, workspace, Git, artifact and external state as applicable before another run. The reference host can read validated report metadata on explicit request.
+
 
 [examples/orchestrator.py](../examples/orchestrator.py) launches one foreground child with direct arguments, awaits a process-completion event, checks the receipt and optionally reads selected diagnostic fields. It then runs a trusted verifier in the allocated workspace. Supply the verifier separately and isolate it appropriately if it executes repository code.
 

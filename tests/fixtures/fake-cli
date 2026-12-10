@@ -1,26 +1,38 @@
 #!/usr/bin/env python3
-"""Offline transport replay for benchmark groups A through D."""
+"""Replay the same acpx wire and quiet-mode workloads without an agent."""
 
-import json, os, sys
+import json
+import os
+import signal
+import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scenarios import frames, answer, lines
+from scenarios import EXPECTED, answer, upstream_stderr, upstream_stdout
 
 if sys.argv[1:] == ["--version"]:
     print("0.23.0")
     raise SystemExit
+
+args = sys.argv[1:]
 payload = sys.stdin.read().strip()
 case = json.loads(payload)[0]["text"] if payload.startswith("[") else payload
-if case not in ("short", "tools", "verbose", "failed"):
+if case not in EXPECTED:
     sys.exit(2)
-if Path(sys.argv[0]).name == "codex":
-    # Plain final-answer mode of the native CLI. Diagnostics stay off stdout.
-    if case != "failed":
-        print(answer(case))
-elif "quiet" in sys.argv:
+if case == "timeout_after_write":
+    work = Path(args[args.index("--cwd") + 1])
+    (work / "fixture-side-effect").write_text(
+        "Agent work may already have changed the workspace.\n"
+    )
+if args[args.index("--format") + 1] == "quiet":
     if case != "failed":
         print(answer(case))
 else:
-    sys.stdout.write(lines(frames(case)))
-sys.exit(1 if case == "failed" else 0)
+    sys.stdout.buffer.write(upstream_stdout(case))
+sys.stdout.flush()
+sys.stderr.buffer.write(upstream_stderr(case))
+sys.stderr.flush()
+exit_code = EXPECTED[case][1]
+if exit_code == -signal.SIGTERM:
+    os.kill(os.getpid(), signal.SIGTERM)
+sys.exit(exit_code)
