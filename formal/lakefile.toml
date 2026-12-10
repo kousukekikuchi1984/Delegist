@@ -1,0 +1,10 @@
+name = "delegistFormal"
+defaultTargets = ["Delegist"]
+
+[[require]]
+name = "veil"
+git = "https://github.com/verse-lab/veil"
+rev = "00a1f980bd46bf3f039d355db141183d05797e9f"
+
+[[lean_lib]]
+name = "Delegist"

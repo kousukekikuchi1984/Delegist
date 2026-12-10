@@ -14,9 +14,11 @@ One UTF-8 JSON receipt on stdout per run, at most 384 bytes including the termin
 
 | Status | Dispatcher exit | Required evidence and action |
 |---|---:|---|
-| completed | 0 | acpx exited zero, the parseable stream contained exactly one observed prompt and its matching JSON-RPC result was end_turn. Run the host verifier. |
+| completed | 0 | acpx exited zero, the parseable stream contained exactly one observed prompt and its matching JSON-RPC result was end_turn, and the report was saved. Run the host verifier. |
 | failed | 1 | Preflight rejection, acpx permission denial (exit 5), a matching prompt error with exit 1, or a recognized incomplete turn with exit zero. Prior tool effects may remain. |
 | unknown | 2 | Missing, contradictory, malformed or oversized evidence, interrupted transport, unsupported stop reason, unclassified upstream exit or a report-write failure after launch. Reconcile process, workspace, Git, artifact, and external state as applicable before any new attempt. |
+
+After launch, report-write failure takes precedence and yields unknown. With a saved report, exit 5 is the pinned acpx permission-denial signal even when the stream is invalid. Other post-launch classifications require sufficient valid stream evidence.
 
 A dropped dispatcher process or broken stdout can leave **no receipt**. Map that condition to unknown in the host. Receipt IDs are fresh per invocation. They have no resume, deduplication, polling or acceptance semantics. A preflight error has only status and error. A run normally adds `id` and `report`. When report storage fails after launch the path is omitted.
 

@@ -78,6 +78,8 @@ impl Host {
         let out = c.wait_with_output().unwrap();
         assert!(out.stderr.is_empty());
         assert!(out.stdout.len() <= 384);
+        assert_eq!(out.stdout.last(), Some(&b'\n'));
+        assert_eq!(out.stdout.iter().filter(|&&byte| byte == b'\n').count(), 1);
         (
             out.status.code().unwrap(),
             serde_json::from_slice(&out.stdout).unwrap(),
@@ -339,4 +341,103 @@ fn linux_artifacts_respect_absolute_xdg_data_home() {
             .is_file()
     );
     assert!(!h.report_root().exists());
+}
+
+#[test]
+fn formal_outcome_vectors_at_the_cli_boundary() {
+    let (prefix, _) = SAMPLE.trim_end().rsplit_once('\n').unwrap();
+    for row in include_str!("fixtures/formal-outcomes.tsv").lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [exit, terminal, validity, status, error] = fields[..] else {
+            panic!("invalid outcome vector {row:?}");
+        };
+        let response = match terminal {
+            "absent" => String::new(),
+            "prompt_error" => {
+                r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"private"}}"#.to_owned()
+            }
+            reason => serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "result": {"stopReason": reason}
+            })
+            .to_string(),
+        };
+        let invalid = match validity {
+            "valid" => "",
+            "invalid" => "{malformed\n",
+            _ => panic!("invalid stream validity in {row:?}"),
+        };
+        let response = if response.is_empty() {
+            response
+        } else {
+            format!("{response}\n")
+        };
+        let exit = if exit == "signal" {
+            "kill -TERM $$".to_owned()
+        } else {
+            format!("exit {}", exit.parse::<u8>().unwrap())
+        };
+
+        let host = Host::new();
+        host.backend(
+            "0.23.0",
+            &format!(
+                "printf 'launch\\n' >> \"$HOME/launches\"\n/bin/cat <<'END'\n{prefix}\n{invalid}{response}END\n{exit}"
+            ),
+        );
+        let (code, receipt) = host.call(&host.args(), "request");
+        assert_eq!(receipt["status"], status, "{row}");
+        assert_eq!(
+            receipt["error"].as_str(),
+            (error != "-").then_some(error),
+            "{row}"
+        );
+        assert_eq!(
+            code,
+            match status {
+                "completed" => 0,
+                "failed" => 1,
+                "unknown" => 2,
+                _ => panic!("unexpected status in {row:?}"),
+            },
+            "{row}"
+        );
+        assert_eq!(
+            fs::read_to_string(host.home.join("launches")).unwrap(),
+            "launch\n",
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn interrupted_parent_can_leave_a_live_descendant() {
+    let host = Host::new();
+    host.backend(
+        "0.23.0",
+        r#"
+        (
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                if [ -e "$HOME/release-descendant" ]; then
+                    printf 'ran\n' > "$HOME/descendant"
+                    exit
+                fi
+                /bin/sleep 0.2
+            done
+        ) </dev/null >/dev/null 2>&1 &
+        kill -TERM $$
+        "#,
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2);
+    assert_eq!(receipt["status"], "unknown");
+    fs::write(host.home.join("release-descendant"), "").unwrap();
+    let marker = host.home.join("descendant");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < limit {
+        if fs::read_to_string(&marker).as_deref().ok() == Some("ran\n") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the descendant did not observe the release marker");
 }

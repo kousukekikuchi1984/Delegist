@@ -1,0 +1,45 @@
+name: Formal verification
+on:
+  push:
+    paths:
+      - 'formal/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'Cargo.*'
+      - 'docs/architecture.md'
+      - 'docs/security.md'
+      - '.github/workflows/formal-verification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      github.actor_id == '8690845' &&
+      github.triggering_actor == 'kousukekikuchi1984'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6.0.3
+      - name: Install pinned Lean and Veil build prerequisites
+        run: |
+          expected=leanprover/lean4:v4.35.0
+          test "$(cat formal/lean-toolchain)" = "$expected"
+          sudo apt-get update
+          sudo apt-get install -y clang-15 lld-15 libc++-15-dev libc++abi-15-dev
+          sudo update-alternatives --install /usr/bin/cc cc /usr/bin/clang-15 100
+          archive="$RUNNER_TEMP/lean.tar.zst"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst \
+            --output "$archive"
+          sha=7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
+          printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP/lean" --strip-components=1
+          printf '%s\n' "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Check proofs and execution model
+        run: python3 formal/verify.py
+      - name: Check Rust conformance
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          cargo +1.90.0 test --locked --all-features
