@@ -2,6 +2,8 @@ module
 
 public import Veil
 
+set_option veil.smt.trust false
+
 veil module Execution
 
 enum phaseKind = {initial, validated, running, finalized, emitted}
@@ -178,6 +180,9 @@ safety [sealedOutcome] outcome = sealed
 safety [fixedPermission] access = restricted
 safety [denialRequiresRequest] permissionRefused → permissionRequested
 
+-- A correlated response can only be retained after a submitted attempt.
+invariant [terminalRequiresAttempt] terminal ≠ absent → attempts = one
+
 #gen_spec
 
 #model_check interpreted {} {} (sequential := true)
@@ -217,5 +222,27 @@ sat trace [lostOutput] {
   loseOutput
   assert (phase = finalized ∧ ¬ outputWorks ∧ receipts = zero)
 }
+
+#check_invariants
+#gen_theorems
+
+open Lean in
+run_cmd do
+  let manager ← Veil.Verifier.readVCManager
+  let mut checked : Nat := 0
+  for vc in manager.nodes.valuesArray do
+    let .induction metadata := vc.metadata | continue
+    unless metadata.kind == .primary do continue
+    let name := `Execution ++ vc.name
+    unless (← getEnv).contains name do
+      throwError "Missing induction proof {name}"
+    for dependency in ← collectAxioms name do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains dependency do
+        throwError "Unexpected proof dependency {dependency} in {name}"
+    checked := checked + 1
+  unless checked > 0 do
+    throwError "No induction obligations were generated"
+  logInfo m!"Audited {checked} Lean induction proofs"
+
 
 end Execution
