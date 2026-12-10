@@ -21,7 +21,7 @@ def main() -> None:
     start = monotonic()
     lockfile = ROOT / "lake-manifest.json"
     locked = lockfile.read_bytes()
-    build = run("lake", "build")
+    run("lake", "build")
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
     lifecycle = ROOT / "Delegist" / "Lifecycle.lean"
@@ -29,14 +29,16 @@ def main() -> None:
         if re.search(r"\b(sorry|admit|axiom|native_decide)\b", source.read_text()):
             raise SystemExit(f"Proof bypass marker in {source.name}")
 
-    result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", build)
-    if result is None:
-        output = run("lake", "env", "lean", str(lifecycle.relative_to(ROOT)))
-        result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
-        if result is None:
-            raise SystemExit(output[-12000:])
+    print(run("lake", "env", "lean", "--run", "Vectors.lean").strip())
+    output = run("lake", "env", "lean", str(lifecycle.relative_to(ROOT)))
+    result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
+    witnesses = output.count("Satisfying trace found")
+    if result is None or witnesses != 5:
+        raise SystemExit(output[-12000:])
 
     original = lifecycle.read_text()
+    # The mutation should fail its safety check independently of trace queries.
+    original = original[:original.index("sat trace [initialState]")] + "end Execution\n"
     guard = "  require attempts = zero\n"
     if original.count(guard) != 1:
         raise SystemExit("Retry mutation no longer identifies a unique guard")
@@ -48,7 +50,8 @@ def main() -> None:
             raise SystemExit(output[-12000:])
         print(output[-5000:].strip())
 
-    print(json.dumps({"reachable_states": int(result[1]), "retry_mutant": "rejected",
+    print(json.dumps({"reachable_states": int(result[1]), "reachable_witnesses": witnesses,
+                      "retry_mutant": "rejected",
                       "verification_seconds": round(monotonic() - start, 2)}))
 
 

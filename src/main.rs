@@ -449,7 +449,7 @@ mod tests {
             report: Some("exec-012345abcdef/report.json".into()),
         };
         let bytes = reply.encode();
-        assert!(bytes.len() <= MAX_REPLY && bytes.ends_with(b"\n"));
+        assert!(bytes.len() <= 152 && bytes.ends_with(b"\n"));
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
             "exec-012345abcdef"

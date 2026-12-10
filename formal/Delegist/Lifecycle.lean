@@ -182,4 +182,40 @@ safety [denialRequiresRequest] permissionRefused → permissionRequested
 
 #model_check interpreted {} {} (sequential := true)
 
+sat trace [initialState] {}
+sat trace [completedReceipt] {
+  validate
+  start
+  submit
+  processExited
+  terminalResponse
+  closeStream
+  persistArtifact
+  finalize
+  emit
+  assert outcome = completed ∧ receipts = one
+}
+sat trace [failedReceipt] {
+  rejectValidation
+  emit
+  assert outcome = failed ∧ receipts = one
+}
+sat trace [unknownReceipt] {
+  validate
+  start
+  submit
+  streamFailure
+  closeStream
+  processExited
+  persistArtifact
+  finalize
+  emit
+  assert outcome = unknown ∧ streamValid = false ∧ storage = saved ∧ receipts = one
+}
+sat trace [lostOutput] {
+  rejectValidation
+  loseOutput
+  assert phase = finalized ∧ ¬ outputWorks ∧ receipts = zero
+}
+
 end Execution
