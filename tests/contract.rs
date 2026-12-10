@@ -202,3 +202,46 @@ fn uncertain_and_failed_turns() {
     );
     assert_eq!(h.call(&h.args(), "x").1["error"], "INCOMPLETE_TURN");
 }
+
+#[test]
+fn doctor_checks_only_versions() {
+    let host = Host::new();
+    let diagnose = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_dispatch"))
+            .arg("doctor")
+            .current_dir(&host.work)
+            .env_clear()
+            .env("HOME", &host.home)
+            .env("PATH", &host.bin)
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), report)
+    };
+    let (ready, report) = diagnose();
+    assert!(!ready);
+    assert_eq!(report["dependencies"][0]["status"], "missing");
+    assert_eq!(report["permissions"]["os_isolation"], "external_unverified");
+    for (name, version) in [
+        ("node", "v24.16.0"),
+        ("acpx", "0.23.0"),
+        ("codex-acp", "@agentclientprotocol/codex-acp 1.1.5"),
+        ("claude-agent-acp", "0.95.0"),
+        ("opencode", "1.19.6"),
+    ] {
+        executable(
+            &host.bin.join(name),
+            &format!(
+                "test \"$#\" -eq 1 && test \"$1\" = --version || exit 90\nprintf '%s\\n' '{version}'"
+            ),
+        );
+    }
+    let (ready, report) = diagnose();
+    assert!(ready);
+    assert_eq!(report["live_inference"], "unchecked");
+    host.backend("0.24.0", "exit 90");
+    let (ready, report) = diagnose();
+    assert!(!ready);
+    assert_eq!(report["dependencies"][1]["status"], "version_mismatch");
+}

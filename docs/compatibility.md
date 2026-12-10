@@ -36,7 +36,19 @@ Only with authorization for a billable provider turn, in an isolated environment
 python3 tests/live_smoke.py --authorize-paid-run --agent codex --dispatch ./target/release/dispatch
 ```
 
-This checks a fixed reply independently. No live agent smoke was executed during implementation. No production quality, model compatibility, cancellation, workspace isolation, or cost claim follows from the mock tests. Provider telemetry and Linux CI results remain unverified.
+This checks a fixed reply independently. No production quality, model compatibility, cancellation, workspace isolation, or cost claim follows from the mock tests. Provider billing telemetry was not collected.
+
+## Local live-agent evidence
+
+One foreground smoke per agent ran on arm64 macOS with acpx 0.23.0 and Node 25.9.0. All three used an isolated workspace and a fixed reply check. These runs predate the distribution matrix and its pinned Node release.
+
+| Agent | Launcher | Observed result |
+|---|---|---|
+| Codex | codex-acp 1.1.5, Codex CLI 0.153.3, ChatGPT login | Passed. Receipt completed with end_turn and the report matched DISPATCH_SMOKE_OK. |
+| Claude Code | claude-agent-acp 0.95.0, Claude Code 2.1.126 | AGENT_ERROR. Native login check reported unauthenticated; no expected reply. |
+| OpenCode | 1.19.6, DeepSeek V4.1 Flash Free | Timed out after 60 seconds with no receipt. The native log reported that the free usage limit had been reached. |
+
+No attempt was repeated. See [distribution](distribution.md) for platform-pinned builds and credential-free adapter checks. Native CI and the preflight command do not exercise provider inference.
 
 ## Licensing and packaging
 
