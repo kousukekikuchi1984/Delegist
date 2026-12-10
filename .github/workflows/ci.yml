@@ -1,16 +1,13 @@
 name: Checks
-on: [push, pull_request, workflow_dispatch]
+on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
-    # Reruns retain the original actor's privileges. Check who requested them too.
+    # Only the owner may start or rerun jobs.
     if: >-
       github.actor_id == '8690845' &&
-      github.triggering_actor == 'kousukekikuchi1984' &&
-      (github.event_name != 'pull_request' ||
-       (github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.user.id == 8690845))
+      github.triggering_actor == 'kousukekikuchi1984'
     name: Native checks (${{ matrix.target }})
     strategy:
       fail-fast: false
