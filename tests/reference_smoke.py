@@ -91,6 +91,18 @@ echo '{"status":"completed"}'
             2,
             0,
         ),
+        "duplicate-status": (
+            framing_body.replace(b'"status":"completed"', b'"status":"completed","status":"completed"')
+            + b"\n",
+            2,
+            0,
+        ),
+        "duplicate-exit-code": (
+            framing_body.replace(b'"exit_code":0', b'"exit_code":0,"exit_code":0')
+            + b"\n",
+            2,
+            0,
+        ),
     }
     for name, (receipt, expected_rc, expected_runs) in framing_cases.items():
         receipt_file = base / f"{name}.receipt"
