@@ -1,6 +1,6 @@
 # Delegist benchmark
 
-Five repetitions per cell on arm64 macOS, Rust 1.90.0 release build, 2026-12-11. The harness measures deterministic subprocess replay without provider credentials. Estimated text tokens use tiktoken 0.12.0 and cl100k_base ordinary encoding of UTF-8 bytes. No provider-reported token data was collected.
+The results below are from the pre-migration build, with five repetitions per cell on arm64 macOS using Rust 1.90.0 on 2026-12-11. The benchmark uses deterministic fixtures without provider credentials. Estimated text tokens use tiktoken 0.12.0 and cl100k_base ordinary encoding of UTF-8 bytes. No provider-reported token data was collected.
 
 | Skill | Discovery bytes / tokens | Full bytes / tokens |
 |---|---:|---:|
@@ -34,7 +34,7 @@ A second measurement used the actual acpx 0.23.0 binary, Node 25.9.0, the same s
 | Short | 891 / 268 | 17 / 4 | 103 / 40 |
 | Verbose | 99,711 / 18,825 | 20,993 / 3,073 | 103 / 38 |
 
-For the verbose case the median times were 216.39 ms for A, 224.01 ms for B, and 381.60 ms for C. These include Node startup and mock ACP setup. Invoke this lane with the released acpx executable and the actual Node binary using `--acpx /path/to/acpx --node /path/to/node`.
+For the verbose case the median times were 216.39 ms for A, 224.01 ms for B, and 381.60 ms for C. These include Node startup and mock ACP setup. This historical lane used the pre-migration Delegist build. The current harness directly drives its mock ACP peer for Group C and uses replay for A and B.
 
 ## Execution outcomes
 
@@ -46,7 +46,7 @@ For the verbose case the median times were 216.39 ms for A, 224.01 ms for B, and
 
 There were zero false completions and zero false failures. No uncertain receipt advertised retry safety. A and B expose raw output and exit status, so the harness leaves their outcomes unclassified. Treating exit 0 as completion would misclassify the interrupted, missing, and malformed terminal fixtures. The timeout fixture demonstrates possible side effects despite a backend timeout.
 
-## Reproduce
+## Run the regression checks
 
 ```sh
 cargo build --release --locked
@@ -55,4 +55,4 @@ python3 -m venv .venv
 .venv/bin/python benchmarks/measure.py
 ```
 
-Initial setup downloads the tokenizer and vocabulary. Once cached, runs need no network, provider, or installed acpx. Add `--official-skill /path/to/acpx/skills/acpx/SKILL.md` to verify the frozen upstream counts against the released file's digest. CI runs a single repetition and checks the skill budgets, the 384-byte receipt limit, exit status, outcome, and stderr for every candidate fixture. Use the [live experiment protocol](experiment-protocol.md) to measure actual consumption in an external orchestrator.
+The current regression harness measures Group C over direct ACP and retains synthetic acpx output for Groups A and B. Initial setup downloads the tokenizer and vocabulary. Once cached, runs need no network, provider, or installed acpx. Add `--official-skill /path/to/acpx/skills/acpx/SKILL.md` to verify the frozen upstream counts against the released file's digest. CI runs a single repetition and checks the skill budgets, the 384-byte receipt limit, exit status, outcome, and stderr for every candidate fixture. Use the [live experiment protocol](experiment-protocol.md) to measure actual consumption in an external orchestrator.

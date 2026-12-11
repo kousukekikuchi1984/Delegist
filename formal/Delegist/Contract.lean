@@ -8,54 +8,91 @@ inductive Outcome where
   | completed | failed | unknown
   deriving DecidableEq, Repr
 
-inductive ExitKind where
-  | clean | agentError | permissionDenied | interrupted | other
+inductive Verdict where
+  | completed | permissionDenied | agentError | incompleteTurn
+  | artifactUnavailable | executionStateUnavailable
   deriving DecidableEq, Repr
 
+def Verdict.outcome : Verdict → Outcome
+  | .completed => .completed
+  | .permissionDenied | .agentError | .incompleteTurn => .failed
+  | .artifactUnavailable | .executionStateUnavailable => .unknown
+
+inductive ExitClass where
+  | zero | one | other
+  deriving DecidableEq
+
+def observedExit : Option Int → ExitClass
+  | some 0 => .zero
+  | some 1 => .one
+  | _ => .other
+
 inductive Terminal where
-  | absent | endTurn | incomplete | promptError
+  | absent | endTurn | incomplete | promptError | cancelled
   deriving DecidableEq, Repr
 
 structure Evidence where
-  exit : ExitKind
+  exitCode : Option Int
   terminal : Terminal
   streamValid : Bool
+  denialSent : Bool
   artifactSaved : Bool
 
-/-- Terminal evidence comes from a correlated prompt response. -/
+/-- Terminal evidence comes from the matching ACP prompt response. -/
 def completionEvidence (e : Evidence) : Prop :=
-  e.exit = .clean ∧ e.terminal = .endTurn ∧ e.streamValid = true ∧ e.artifactSaved = true
+  observedExit e.exitCode = .zero ∧ e.terminal = .endTurn ∧
+    e.streamValid = true ∧ e.denialSent = false ∧ e.artifactSaved = true
 
 def failureEvidence (e : Evidence) : Prop :=
   e.artifactSaved = true ∧
-    (e.exit = .permissionDenied ∨
+    (e.denialSent = true ∨
       (e.streamValid = true ∧
-        ((e.exit = .clean ∧ e.terminal = .incomplete) ∨
-          (e.exit = .agentError ∧ e.terminal = .promptError))))
+        ((observedExit e.exitCode = .zero ∧ e.terminal = .incomplete) ∨
+          ((observedExit e.exitCode = .zero ∨ observedExit e.exitCode = .one) ∧
+            e.terminal = .promptError))))
 
-def classify (e : Evidence) : Outcome :=
-  if !e.artifactSaved then .unknown
-  else if e.exit == .permissionDenied then .failed
-  else if !e.streamValid then .unknown
+def classify (e : Evidence) : Verdict :=
+  if !e.artifactSaved then .artifactUnavailable
+  else if e.denialSent then .permissionDenied
+  else if !e.streamValid then .executionStateUnavailable
   else
-    match e.exit, e.terminal with
-    | .clean, .endTurn => .completed
-    | .clean, .incomplete | .agentError, .promptError => .failed
-    | _, _ => .unknown
+    match observedExit e.exitCode, e.terminal with
+    | .zero, .endTurn => .completed
+    | .zero, .incomplete => .incompleteTurn
+    | .zero, .promptError | .one, .promptError => .agentError
+    | _, _ => .executionStateUnavailable
 
 theorem completed_iff (e : Evidence) :
-    classify e = .completed ↔ completionEvidence e := by
-  obtain ⟨exit, terminal, valid, saved⟩ := e
-  cases exit <;> cases terminal <;> cases valid <;> cases saved <;> simp [classify, completionEvidence]
+    (classify e).outcome = .completed ↔ completionEvidence e := by
+  obtain ⟨exit, terminal, valid, denied, saved⟩ := e
+  cases h : observedExit exit <;> cases terminal <;> cases valid <;> cases denied <;>
+    cases saved <;> simp [classify, Verdict.outcome, completionEvidence, h]
+
+theorem failed_iff (e : Evidence) :
+    (classify e).outcome = .failed ↔ failureEvidence e := by
+  obtain ⟨exit, terminal, valid, denied, saved⟩ := e
+  cases h : observedExit exit <;> cases terminal <;> cases valid <;> cases denied <;>
+    cases saved <;> simp [classify, Verdict.outcome, failureEvidence, h]
 
 theorem unknown_iff (e : Evidence) :
-    classify e = .unknown ↔ ¬ completionEvidence e ∧ ¬ failureEvidence e := by
-  obtain ⟨exit, terminal, valid, saved⟩ := e
-  cases exit <;> cases terminal <;> cases valid <;> cases saved <;> simp [classify, completionEvidence, failureEvidence]
+    (classify e).outcome = .unknown ↔ ¬ completionEvidence e ∧ ¬ failureEvidence e := by
+  rw [← completed_iff, ← failed_iff]
+  cases (classify e).outcome <;> simp
 
 theorem lost_artifact_unknown (e : Evidence) (lost : e.artifactSaved = false) :
-    classify e = .unknown := by
+    classify e = .artifactUnavailable := by
   simp [classify, lost]
+
+theorem denial_requires_local_write (e : Evidence) :
+    classify e = .permissionDenied ↔ e.denialSent = true ∧ e.artifactSaved = true := by
+  obtain ⟨exit, terminal, valid, denied, saved⟩ := e
+  cases h : observedExit exit <;> cases terminal <;> cases valid <;> cases denied <;>
+    cases saved <;> simp [classify, h]
+
+theorem raw_exit_five_unknown (e : Evidence) (exit : e.exitCode = some 5)
+    (denied : e.denialSent = false) (saved : e.artifactSaved = true) :
+    classify e = .executionStateUnavailable := by
+  cases e.terminal <;> simp [classify, observedExit, *]
 
 /-- JSON punctuation and the final newline consume at most 59 bytes.
     Each other budget counts the encoded field value without surrounding quotes. -/
@@ -68,7 +105,8 @@ theorem receipt_budget (syntaxBytes status id error exitCode report : Nat)
 
 open Lean in
 run_cmd do
-  for theoremName in [``completed_iff, ``unknown_iff, ``lost_artifact_unknown, ``receipt_budget] do
+  for theoremName in [``completed_iff, ``failed_iff, ``unknown_iff, ``lost_artifact_unknown,
+      ``denial_requires_local_write, ``raw_exit_five_unknown, ``receipt_budget] do
     for axiomName in ← collectAxioms theoremName do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains axiomName do
         throwError "Unexpected proof dependency {axiomName} in {theoremName}"

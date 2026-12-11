@@ -13,7 +13,7 @@ The offline benchmark measures bytes that a host might load. This experiment mea
 |---|---|
 | A | Released acpx 0.23.0 and the bundled Skill. Use structured output. Predeclare a quiet-mode sensitivity run if comparing instruction footprint. |
 | B | [Minimal acpx Skill](../benchmarks/minimal-acpx/SKILL.md) with quiet output. Use the same local adapter, text and policy as C. |
-| C | [Delegist Skill](../skills/delegist/SKILL.md) with the pinned Delegist and acpx pair. Record one execution receipt and any explicit report read. |
+| C | [Delegist Skill](../skills/delegist/SKILL.md) with the pinned Delegist build and adapter. Record one execution receipt and any explicit report read. |
 
 B versus C is primary. A versus B isolates instruction size only when options and output mode also match. Match the configured model and filesystem/network restrictions for all groups. Mark any pair with differing models or access as non-equivalent.
 
@@ -43,14 +43,14 @@ Report per-task paired B/C differences, trial counts, median and spread, pass ra
 
 Start with one authorized Group C bug-fix trial. Run Group B on an equivalent fresh worktree for the primary comparison when authorized. Use the same pinned Codex adapter, provider configuration, prompt bytes, verifier, effective sandbox and credential scope. Keep the host model, caches and acceptance policy comparable. Separate the accounts for host and worker token usage in the measurements.
 
-Provision the following once under GrokBot's execution identity, from the Delegist checkout, with Node.js 24.16.0 on PATH.
+Provision the following once under GrokBot's execution identity, from the Delegist checkout.
 
 ```sh
 DELEGIST_ROOT="$PWD"
 RUNTIME="$HOME/.local/share/delegist-runtime"
 cargo build --release --locked
 sh scripts/provision-runtime.sh "$RUNTIME"
-export PATH="$DELEGIST_ROOT/target/release:$RUNTIME/node_modules/.bin:$PATH"
+export PATH="$DELEGIST_ROOT/target/release:$RUNTIME/runtime/bin:$PATH"
 delegist doctor
 ```
 
@@ -82,12 +82,12 @@ GrokBot must record each host-model call's input, output and cached input when t
 
 ## Generic host integration
 
-With Node.js 24.16.0 on PATH, run these commands from the Delegist checkout. Use a trusted runtime prefix outside the delegated workspace.
+Run these commands from the Delegist checkout. Use a trusted runtime prefix outside the delegated workspace.
 
 ```sh
 cargo build --release --locked
 sh scripts/provision-runtime.sh "$HOME/.local/share/delegist-runtime"
-export PATH="$PWD/target/release:$HOME/.local/share/delegist-runtime/node_modules/.bin:$PATH"
+export PATH="$PWD/target/release:$HOME/.local/share/delegist-runtime/runtime/bin:$PATH"
 delegist doctor
 ```
 

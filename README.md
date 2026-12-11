@@ -6,7 +6,7 @@ Delegist gives AI orchestrators a deterministic way to run one coding-agent turn
 
 Delegist gives an orchestrator a bounded, machine-readable result that distinguishes `completed`, `failed`, and `unknown`. Completion calls for independent task acceptance. Failed turns can leave side effects, and unknown outcomes require reconciliation before the host considers another execution.
 
-Delegist uses acpx to communicate with ACP-compatible coding agents and keeps raw agent output outside the orchestrator's default context. The host owns isolation, acceptance, and retry decisions.
+Delegist speaks ACP directly from Rust. The dispatcher and the supported standalone agent installs run without Node.js, npm or acpx. Raw agent output stays outside the orchestrator's default context. The host owns isolation, acceptance, and retry decisions.
 
 ## Quick start
 
@@ -30,7 +30,7 @@ A completed turn still needs an independent acceptance check. Retrieve the [boun
 
 ## Benchmark
 
-In the verbose fixture, minimal quiet acpx emitted 20,993 stdout bytes (3,073 estimated tokens). Delegist emitted 103 bytes (36–40 estimated tokens) and no stderr. The short fixture favored quiet acpx on stdout size. Delegist correctly classified all 30 uncertain trials, with zero false completions. Actual external-orchestrator token usage has yet to be measured. [Method and results](docs/benchmarks.md)
+In the pre-migration verbose fixture, minimal quiet acpx emitted 20,993 stdout bytes (3,073 estimated tokens). Delegist emitted 103 bytes (36–40 estimated tokens) and no stderr. The short fixture favored quiet acpx on stdout size. Delegist correctly classified all 30 uncertain trials, with zero false completions. Actual external-orchestrator token usage has yet to be measured. [Method and results](docs/benchmarks.md)
 
 ## Documentation
 

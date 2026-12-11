@@ -73,18 +73,12 @@ jobs:
           version=$(python -c 'import tomllib; print("v" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           python tests/distribution.py "$version" "$BUILD_TARGET" "$DELEGIST_BINARY"
           sh scripts/package-release.sh "$version" "$BUILD_TARGET" "$DELEGIST_BINARY" dist
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '24.16.0'
-          package-manager-cache: false
       - name: Provision pinned upstream executables
-        run: |
-          sh scripts/provision-runtime.sh "$RUNNER_TEMP/delegist-runtime"
-          printf '%s\n' "$RUNNER_TEMP/delegist-runtime/node_modules/.bin" >> "$GITHUB_PATH"
+        run: sh scripts/provision-runtime.sh "$RUNNER_TEMP/delegist-runtime"
       - name: Initialize real ACP adapters without inference
-        run: python tests/adapter_preflight.py --delegist "$DELEGIST_BINARY"
-      - name: Verify actual acpx transport and permissions with mock peer
-        run: python tests/upstream_smoke.py --delegist "$DELEGIST_BINARY" --acpx "$(command -v acpx)" --node "$(command -v node)"
+        run: >-
+          python tests/adapter_preflight.py --delegist "$DELEGIST_BINARY"
+          --runtime-bin "$RUNNER_TEMP/delegist-runtime/runtime/bin"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: delegist-${{ matrix.target }}

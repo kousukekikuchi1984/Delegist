@@ -1,81 +1,52 @@
 #!/usr/bin/env python3
-"""Credential-free ACP peer for testing the actual upstream executable."""
+"""Credential-free ACP peer that uses the benchmark's synthetic workloads."""
 
-import json, os, sys
+import json
+import os
 from pathlib import Path
+import signal
+import sys
 
-assert sys.argv[1:] == (["acp"] if Path(sys.argv[0]).name == "opencode" else [])
-assert os.environ.get("npm_config_offline") == "true"
-if Path(sys.argv[0]).name == "opencode":
-    assert os.environ.get("OPENCODE_DISABLE_AUTOUPDATE") == "true"
-    assert os.environ.get("OPENCODE_DISABLE_DEFAULT_PLUGINS") == "true"
-if Path(sys.argv[0]).name == "claude-agent-acp":
-    assert os.environ.get("DISABLE_AUTOUPDATER") == "1"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scenarios import EXPECTED, native_prompt_stdout, native_setup, upstream_stderr
 
-for line in sys.stdin:
-    msg = json.loads(line)
-    method = msg.get("method")
-    if method == "initialize":
-        caps = msg["params"]["clientCapabilities"]
-        assert caps["terminal"] is False and caps["fs"] == {
-            "readTextFile": False,
-            "writeTextFile": False,
-        }
-        result = {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}
-    elif method == "session/new":
-        result = {"sessionId": "fixture"}
-    elif method == "session/prompt":
-        if msg["params"]["prompt"][0]["text"] == "Request permission.":
-            request = {
-                "jsonrpc": "2.0",
-                "method": "session/request_permission",
-                "id": "p",
-                "params": {
-                    "sessionId": "fixture",
-                    "toolCall": {
-                        "toolCallId": "edit",
-                        "kind": "edit",
-                        "title": "Edit fixture",
-                    },
-                    "options": [
-                        {"kind": "allow_once", "optionId": "allow", "name": "Allow"},
-                        {"kind": "reject_once", "optionId": "deny", "name": "Deny"},
-                    ],
-                },
-            }
-            print(json.dumps(request), flush=True)
-            outcome = json.loads(next(sys.stdin))["result"]["outcome"]
-            assert outcome == {
-                "outcome": "selected",
-                "optionId": "deny",
-            } or outcome == {"outcome": "cancelled"}
-            Path("denial-observed").write_text("mock received denial")
-        text = msg["params"]["prompt"][0]["text"]
-        if text in ("short", "verbose"):
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from scenarios import frames
+assert Path(sys.argv[0]).name == "codex-acp"
+if sys.argv[1:] == ["--version"]:
+    print("2.13.0")
+    raise SystemExit
+assert not sys.argv[1:]
 
-            for update in frames(text):
-                if update.get("method") == "session/update":
-                    print(json.dumps(update), flush=True)
-        else:
-            print(
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "method": "session/update",
-                        "params": {
-                            "sessionId": "fixture",
-                            "update": {
-                                "sessionUpdate": "agent_message_chunk",
-                                "content": {"type": "text", "text": "Found one match."},
-                            },
-                        },
-                    }
-                ),
-                flush=True,
-            )
-        result = {"stopReason": "end_turn"}
-    else:
-        continue
-    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+
+def emit(line):
+    sys.stdout.buffer.write(line)
+    sys.stdout.flush()
+
+
+init, session = native_setup()
+request = json.loads(next(sys.stdin))
+assert request["method"] == "initialize" and request["id"] == 0
+assert request["params"]["clientCapabilities"] == {
+    "terminal": False,
+    "fs": {"readTextFile": False, "writeTextFile": False},
+}
+emit(init)
+request = json.loads(next(sys.stdin))
+assert request["method"] == "session/new" and request["id"] == 1
+assert request["params"]["mcpServers"] == []
+work = Path(request["params"]["cwd"])
+emit(session)
+request = json.loads(next(sys.stdin))
+assert request["method"] == "session/prompt" and request["id"] == 2
+assert request["params"]["sessionId"] == "fixture"
+case = request["params"]["prompt"][0]["text"]
+if case == "timeout_after_write":
+    (work / "fixture-side-effect").write_text(
+        "Agent work may already have changed the workspace.\n"
+    )
+emit(native_prompt_stdout(case))
+sys.stderr.buffer.write(upstream_stderr(case))
+sys.stderr.flush()
+exit_code = EXPECTED[case][1]
+if exit_code == -signal.SIGTERM:
+    os.kill(os.getpid(), signal.SIGTERM)
+sys.exit(exit_code)

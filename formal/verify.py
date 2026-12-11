@@ -38,27 +38,37 @@ def main() -> None:
     result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
     witnesses = output.count("Satisfying trace found")
     proofs = re.search(r"Audited ([1-9][0-9]*) Lean induction proofs", output)
-    if result is None or proofs is None or witnesses != 5:
+    if result is None or proofs is None or witnesses != 12:
         raise SystemExit(output[-12000:])
 
-    original = lifecycle.read_text()
-    # The mutation should fail its safety check independently of trace queries.
-    original = original[:original.index("sat trace [initialState]")] + "end Execution\n"
-    guard = "  require attempts = zero\n"
-    if original.count(guard) != 1:
-        raise SystemExit("Retry mutation no longer identifies a unique guard")
+    # Check that plausible faults produce the expected safety violations.
+    original = lifecycle.read_text().split("sat trace [initialState]", 1)[0] + "end Execution\n"
+    mutations = (
+        ("RetryAfterFailure", "  require streamValid ∧ attempts = zero\n",
+         "  require (streamValid ∧ attempts = zero) ∨ ¬ streamValid\n", "singleTurn"),
+        ("PromptBeforeSession", "  require protocol = sessionReady\n",
+         "", "promptRequiresSession"),
+        ("ExitFiveAsDenial", "  else if permissionRefused then\n",
+         "  else if permissionRefused ∨ processExit = exitFive then\n",
+         "postLaunchFailureHasEvidence"),
+    )
     with tempfile.TemporaryDirectory(dir=ROOT / ".lake") as directory:
-        mutant = Path(directory) / "Mutant.lean"
-        mutant.write_text(original.replace(guard, "  require attempts = zero ∨ ¬ streamValid\n", 1))
-        output = run("lake", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
-        if not re.search(r"Violation: safety_failure \(violates: singleTurn\)", output):
-            raise SystemExit(output[-12000:])
-        print(output[-5000:].strip())
+        for name, original_line, replacement, invariant in mutations:
+            if original.count(original_line) != 1:
+                raise SystemExit(f"{name} mutation does not identify a unique line")
+            mutant = Path(directory) / f"{name}.lean"
+            mutant.write_text(original.replace(original_line, replacement, 1))
+            output = run("lake", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
+            violation = f"Violation: safety_failure (violates: {invariant})"
+            if violation not in output:
+                raise SystemExit(output[-12000:])
+            print(f"{name}: {violation}")
 
     print(json.dumps({"reachable_states": int(result[1]), "reachable_witnesses": witnesses,
                       "induction_proofs": int(proofs[1]),
-                      "retry_mutant": "rejected",
+                      "rejected_mutations": [name for name, *_ in mutations],
                       "verification_seconds": round(monotonic() - start, 2)}))
+
 
 
 if __name__ == "__main__":

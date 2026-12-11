@@ -1,15 +1,24 @@
-0	end_turn	valid	completed	-
-0	absent	valid	unknown	EXECUTION_STATE_UNAVAILABLE
-0	cancelled	valid	unknown	EXECUTION_STATE_UNAVAILABLE
-0	end_turn	invalid	unknown	EXECUTION_STATE_UNAVAILABLE
-0	refusal	valid	failed	INCOMPLETE_TURN
-0	max_tokens	valid	failed	INCOMPLETE_TURN
-0	max_turn_requests	valid	failed	INCOMPLETE_TURN
-0	prompt_error	valid	unknown	EXECUTION_STATE_UNAVAILABLE
-1	prompt_error	valid	failed	AGENT_ERROR
-1	prompt_error	invalid	unknown	EXECUTION_STATE_UNAVAILABLE
-1	end_turn	valid	unknown	EXECUTION_STATE_UNAVAILABLE
-5	absent	valid	failed	PERMISSION_DENIED
-5	end_turn	invalid	failed	PERMISSION_DENIED
-42	end_turn	valid	unknown	EXECUTION_STATE_UNAVAILABLE
-signal	end_turn	valid	unknown	EXECUTION_STATE_UNAVAILABLE
+0	end_turn	valid	no_denial	completed	-
+0	absent	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+0	cancelled	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+0	end_turn	invalid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+0	refusal	valid	no_denial	failed	INCOMPLETE_TURN
+0	max_tokens	valid	no_denial	failed	INCOMPLETE_TURN
+0	max_turn_requests	valid	no_denial	failed	INCOMPLETE_TURN
+1	refusal	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+0	prompt_error	valid	no_denial	failed	AGENT_ERROR
+1	prompt_error	valid	no_denial	failed	AGENT_ERROR
+0	prompt_error	invalid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+1	prompt_error	invalid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+1	end_turn	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+5	absent	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+5	end_turn	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+5	prompt_error	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+42	end_turn	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+signal	end_turn	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+signal	prompt_error	valid	no_denial	unknown	EXECUTION_STATE_UNAVAILABLE
+0	cancelled	valid	denied	failed	PERMISSION_DENIED
+0	end_turn	valid	denied	failed	PERMISSION_DENIED
+1	prompt_error	valid	denied	failed	PERMISSION_DENIED
+5	end_turn	invalid	denied	failed	PERMISSION_DENIED
+signal	absent	invalid	denied	failed	PERMISSION_DENIED

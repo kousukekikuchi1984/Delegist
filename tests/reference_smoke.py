@@ -1,4 +1,4 @@
-"""Check the reference host with fake acpx, including a verifier that rejects completed work."""
+"""Check the reference host with a mock ACP peer, including a verifier that rejects completed work."""
 
 import argparse
 import json, os, subprocess, sys, tempfile
@@ -16,8 +16,7 @@ with tempfile.TemporaryDirectory() as td:
     home, work, bin = (base / n for n in ("home", "work", "bin"))
     for path in (home, work, bin):
         path.mkdir()
-    for name in ("acpx", "codex-acp"):
-        (bin / name).symlink_to(ROOT / "tests/fixtures/fake-cli")
+    (bin / "codex-acp").symlink_to(ROOT / "tests/fixtures/mock-acp")
     (bin / "python3").symlink_to(sys.executable)
     (base / "prompt").write_text("short")
     verifier = base / "verify"
