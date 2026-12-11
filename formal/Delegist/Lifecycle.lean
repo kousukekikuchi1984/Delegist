@@ -247,7 +247,13 @@ invariant [recordedStorageRequiresShutdown] storage ≠ pendingStorage → strea
 
 #gen_spec
 
+open Lean in
+run_cmd logInfo m!"Delegist timing model_start {← IO.monoMsNow}"
+
 #model_check interpreted {} {} (sequential := true)
+
+open Lean in
+run_cmd logInfo m!"Delegist timing model_end {← IO.monoMsNow}"
 
 sat trace [initialState] {}
 sat trace [completedReceipt] {
@@ -395,11 +401,15 @@ sat trace [lostOutput] {
   assert (phase = finalized ∧ ¬ outputWorks ∧ receipts = zero)
 }
 
+open Lean in
+run_cmd logInfo m!"Delegist timing induction_start {← IO.monoMsNow}"
+
 #check_invariants
 #gen_theorems
 
 open Lean in
 run_cmd do
+  logInfo m!"Delegist timing audit_start {← IO.monoMsNow}"
   let manager ← Veil.Verifier.readVCManager
   let mut checked : Nat := 0
   for vc in manager.nodes.valuesArray do
@@ -415,5 +425,6 @@ run_cmd do
   unless checked > 0 do
     throwError "No induction obligations were generated"
   logInfo m!"Audited {checked} Lean induction proofs"
+  logInfo m!"Delegist timing audit_end {← IO.monoMsNow}"
 
 end Execution

@@ -1,40 +1,79 @@
 """Run proof checks and require positive and negative finite-model results."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-from time import monotonic
+from time import monotonic, process_time
 
 ROOT = Path(__file__).resolve().parent
 
 
-def run(*command: str, succeeds: bool = True) -> str:
+def run(*command: str, succeeds: bool = True) -> tuple[str, float]:
     # Lake initializes fresh checkouts for the pinned SHA-1 dependencies.
     env = dict(os.environ, GIT_DEFAULT_HASH="sha1")
+    start = monotonic()
     result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+    elapsed = monotonic() - start
     output = result.stdout + result.stderr
     if (result.returncode == 0) != succeeds:
         raise SystemExit(output[-12000:])
-    return output
+    return output, elapsed
+
+
+def check_dependency_sources(manifest: bytes) -> None:
+    for package in json.loads(manifest)["packages"]:
+        checkout = ROOT / ".lake" / "packages" / package["name"]
+        command = ("git", "-C", str(checkout))
+        revision, _ = run(*command, "rev-parse", "HEAD")
+        if package["type"] != "git" or revision.strip() != package["rev"]:
+            raise SystemExit(f"Unexpected Lake dependency revision in {checkout.name}")
+        run(*command, "diff", "--quiet", "HEAD", "--")
+
+
+def proof_timings(output: str) -> dict[str, float]:
+    markers = dict(re.findall(r"Delegist timing (\w+) (\d+)", output))
+    points = ("model_start", "model_end", "induction_start", "audit_start", "audit_end")
+    stamps = [int(markers.get(point, "-1")) for point in points]
+    if stamps[0] < 0 or stamps != sorted(stamps):
+        raise SystemExit("Missing or unordered Lean profiling markers")
+    stages = ("veil_model_check", "symbolic_witnesses", "induction_proof_compilation",
+              "induction_proof_audit")
+    return {stage: (b - a) / 1000 for stage, a, b in zip(stages, stamps, stamps[1:])}
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mutation-jobs", type=int, choices=(1, 2, 3), default=1)
+    args = parser.parse_args()
     start = monotonic()
+    python_start = process_time()
     lockfile = ROOT / "lake-manifest.json"
     locked = lockfile.read_bytes()
-    output = run("lake", "build")
-    if lockfile.read_bytes() != locked:
-        raise SystemExit("Lake modified the locked dependency manifest")
     lifecycle = ROOT / "Delegist" / "Lifecycle.lean"
     for source in [*ROOT.glob("*.lean"), *lifecycle.parent.glob("*.lean")]:
         if re.search(r"\b(sorry|admit|axiom|native_decide)\b", source.read_text()):
             raise SystemExit(f"Proof bypass marker in {source.name}")
 
-    print(run("lake", "env", "lean", "--run", "Vectors.lean").strip())
+    if (ROOT / ".lake" / "packages").exists():
+        check_dependency_sources(locked)
+    _, retrieve = run("lake", "--no-cache", "env", "true")
+    if lockfile.read_bytes() != locked:
+        raise SystemExit("Lake modified the locked dependency manifest")
+    check_dependency_sources(locked)
+    _, dependencies = run("lake", "--no-cache", "build", "+Veil")
+    output, project = run("lake", "--no-cache", "build")
+    if lockfile.read_bytes() != locked:
+        raise SystemExit("Lake modified the locked dependency manifest")
+
+    vector_output, vectors = run("lake", "env", "lean", "--run", "Vectors.lean")
+    print(vector_output.strip())
+    replay = 0.0
     if "Audited " not in output:
-        output = run("lake", "lean", str(lifecycle.relative_to(ROOT)))
+        output, replay = run("lake", "lean", str(lifecycle.relative_to(ROOT)))
     result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
     witnesses = output.count("Satisfying trace found")
     proofs = re.search(r"Audited ([1-9][0-9]*) Lean induction proofs", output)
@@ -52,23 +91,53 @@ def main() -> None:
          "  else if permissionRefused ∨ processExit = exitFive then\n",
          "postLaunchFailureHasEvidence"),
     )
+
+    def verify_mutant(case):
+        name, original_line, replacement, invariant = case
+        if original.count(original_line) != 1:
+            raise SystemExit(f"{name} mutation does not identify a unique line")
+        mutant = Path(directory) / f"{name}.lean"
+        mutant.write_text(original.replace(original_line, replacement, 1))
+        output, elapsed = run("lake", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
+        violation = f"Violation: safety_failure (violates: {invariant})"
+        if violation not in output:
+            raise SystemExit(output[-12000:])
+        return name, violation, elapsed
+
+    mutation_start = monotonic()
     with tempfile.TemporaryDirectory(dir=ROOT / ".lake") as directory:
-        for name, original_line, replacement, invariant in mutations:
-            if original.count(original_line) != 1:
-                raise SystemExit(f"{name} mutation does not identify a unique line")
-            mutant = Path(directory) / f"{name}.lean"
-            mutant.write_text(original.replace(original_line, replacement, 1))
-            output = run("lake", "lean", str(mutant.relative_to(ROOT)), succeeds=False)
-            violation = f"Violation: safety_failure (violates: {invariant})"
-            if violation not in output:
-                raise SystemExit(output[-12000:])
-            print(f"{name}: {violation}")
+        with ThreadPoolExecutor(max_workers=args.mutation_jobs) as pool:
+            rejected = list(pool.map(verify_mutant, mutations))
+    mutation_wall = monotonic() - mutation_start
+    for name, violation, _ in rejected:
+        print(f"{name}: {violation}")
 
-    print(json.dumps({"reachable_states": int(result[1]), "reachable_witnesses": witnesses,
-                      "induction_proofs": int(proofs[1]),
-                      "rejected_mutations": [name for name, *_ in mutations],
-                      "verification_seconds": round(monotonic() - start, 2)}))
-
+    elapsed = monotonic() - start
+    if lockfile.read_bytes() != locked:
+        raise SystemExit("Lake modified the locked dependency manifest")
+    profile = {
+        "lake_dependency_retrieval_and_config": retrieve,
+        "lake_dependency_build": dependencies,
+        "project_build_including_proof_phases": project,
+        "shared_vectors": vectors,
+        "positive_replay": replay,
+        **proof_timings(output),
+        "mutation_batch_wall": mutation_wall,
+        "python_cpu": process_time() - python_start,
+        "driver_wall_outside_subprocesses_and_mutation_batch": (
+            elapsed - retrieve - dependencies - project - vectors - replay - mutation_wall
+        ),
+    }
+    print(json.dumps({
+        "reachable_states": int(result[1]),
+        "reachable_witnesses": witnesses,
+        "induction_proofs": int(proofs[1]),
+        "rejected_mutations": [name for name, _, _ in rejected],
+        "verification_seconds": round(elapsed, 3),
+        "stage_seconds": {stage: round(value, 3) for stage, value in profile.items()},
+        "mutation_seconds": {name: round(value, 3) for name, _, value in rejected},
+        "mutation_jobs": args.mutation_jobs,
+    }))
 
 
 if __name__ == "__main__":
