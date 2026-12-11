@@ -31,7 +31,7 @@ def report_metadata(root, ident):
         data = stream.read(8193)
     if len(data) > 8192:
         raise ValueError("oversized report")
-    report = json.loads(data)
+    report = json.loads(data.decode("utf-8"))
     events, invalid, stop = (
         report[key] for key in ("events", "invalid_stream", "stop_reason")
     )
