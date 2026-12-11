@@ -28,6 +28,10 @@ Use `--prompt-file -` for stdin. Copy the [`delegist` Skill directory](skills/de
 
 A completed turn still needs an independent acceptance check. Retrieve the [bounded report](docs/architecture.md#reports) only when needed. If a turn fails, ends with unknown status, or produces no receipt, inspect relevant state before considering another run. Delegist runs with the permissions of the host execution identity. Use appropriate OS isolation.
 
+## Grok Bot and Codex milestone
+
+On December 11, 2026, Grok Bot successfully delegated a coding task to Codex through Delegist's direct ACP implementation. Delegist returned a 103-byte `completed` receipt and exited with code 0. Grok Bot independently verified the patch with a host-owned check that passed all seven cases after the change. The run required zero retries and zero manual fixes. [Verification results in Issue #18](https://github.com/kousukekikuchi1984/Delegist/issues/18#issuecomment-7620862080)
+
 ## Benchmark
 
 In the pre-migration verbose fixture, minimal quiet acpx emitted 20,993 stdout bytes (3,073 estimated tokens). Delegist emitted 103 bytes (36–40 estimated tokens) and no stderr. The short fixture favored quiet acpx on stdout size. Delegist correctly classified all 30 uncertain trials, with zero false completions. Actual external-orchestrator token usage has yet to be measured. [Method and results](docs/benchmarks.md)
