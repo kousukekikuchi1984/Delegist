@@ -1,0 +1,27 @@
+name: AEL experiment
+on:
+  push:
+    branches: [codex/ael-contract-experiment]
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6.0.3
+        with:
+          persist-credentials: false
+      - name: Fetch and check pinned AEL executable
+        run: |
+          archive="$RUNNER_TEMP/ael-x86_64-unknown-linux-gnu.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/0xff-ai/ael/releases/download/v0.1.0/ael-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '6ecccee64987155d8a042f81643f8af3a6f4b4a4815f3320d9e4a4bb334cf82b' "$archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/ael"
+          tar -xf "$archive" -C "$RUNNER_TEMP/ael" ael
+      - name: Run disposable snapshot probes
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          python3 experiments/ael/reproduce.py --ael "$RUNNER_TEMP/ael/ael"
