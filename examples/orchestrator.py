@@ -75,9 +75,9 @@ async def run(a):
         data.extend(chunk[: 385 - len(data)])
     await child.wait()
     try:
-        if len(data) > 384:
+        if len(data) > 384 or data.count(b"\n") != 1 or not data.endswith(b"\n"):
             raise ValueError
-        reply = json.loads(data)
+        reply = json.loads(data[:-1].decode("utf-8"))
         if (
             reply["status"]
             != {0: "completed", 1: "failed", 2: "unknown"}[child.returncode]
