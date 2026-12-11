@@ -44,4 +44,6 @@ In the pre-migration verbose fixture, minimal quiet acpx emitted 20,993 stdout b
 - [Orchestrator integration and experiment protocol](docs/experiment-protocol.md)
 - [Upstream landscape](docs/landscape.md) · [Source review](docs/review.md)
 
+- [Formal verification and CI timing](formal/README.md)
+
 [License status](LICENSE)
