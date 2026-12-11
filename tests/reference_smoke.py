@@ -58,6 +58,73 @@ echo '{"status":"completed"}'
     args[3] = broken
     r = subprocess.run(args, env=env, capture_output=True, timeout=20)
     assert r.returncode == 2 and json.loads(r.stdout)["status"] == "unknown"
+
+    # Receipt framing is strict, and malformed framing must not reach the verifier.
+    # Use an id distinct from the metadata check below so both fixtures can coexist.
+    framing_ident = "exec-Frm456frm456"
+    framing_report = artifact_root(home) / framing_ident / "report.json"
+    framing_report.parent.mkdir(parents=True)
+    framing_report.write_text(
+        json.dumps({"events": 1, "invalid_stream": False, "stop_reason": "end_turn"})
+    )
+    framing_body = json.dumps(
+        {
+            "status": "completed",
+            "id": framing_ident,
+            "exit_code": 0,
+            "report": f"{framing_ident}/report.json",
+        },
+        separators=(",", ":"),
+    ).encode()
+    framing_cases = {
+        "one-final-newline": (framing_body + b"\n", 0, 1),
+        "no-final-newline": (framing_body, 2, 0),
+        "extra-blank-line": (framing_body + b"\n\n", 2, 0),
+        "boolean-exit-code": (
+            framing_body.replace(b'"exit_code":0', b'"exit_code":false') + b"\n",
+            2,
+            0,
+        ),
+        "float-exit-code": (
+            framing_body.replace(b'"exit_code":0', b'"exit_code":0.0') + b"\n",
+            2,
+            0,
+        ),
+    }
+    for name, (receipt, expected_rc, expected_runs) in framing_cases.items():
+        receipt_file = base / f"{name}.receipt"
+        receipt_file.write_bytes(receipt)
+        framing_delegist = base / f"{name}-delegist"
+        # PATH is restricted to the fixture bin, so do not rely on external tools.
+        framing_delegist.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            f"sys.stdout.buffer.write(open({str(receipt_file)!r}, 'rb').read())\n"
+        )
+        framing_delegist.chmod(0o700)
+        marker = base / f"{name}.verifier-runs"
+        framing_verifier = base / f"{name}-verify"
+        framing_verifier.write_text(f"#!/bin/sh\necho run >> '{marker}'\n")
+        framing_verifier.chmod(0o700)
+        case_args = list(args)
+        case_args[3] = framing_delegist
+        case_args[case_args.index("--verify") + 1] = framing_verifier
+        r = subprocess.run(case_args, env=env, capture_output=True, timeout=20)
+        runs = marker.read_text().count("run\n") if marker.exists() else 0
+        assert r.returncode == expected_rc, (name, r.returncode)
+        assert runs == expected_runs, f"verifier ran {runs} times for {name}"
+        if expected_rc == 0:
+            assert json.loads(r.stdout) == {
+                "id": framing_ident,
+                "status": "completed",
+                "verified": True,
+            }
+        else:
+            assert json.loads(r.stdout) == {
+                "status": "unknown",
+                "error": "UNREADABLE_RECEIPT",
+            }
+        print(f"framing {name}: rc={r.returncode} verifier_runs={runs}")
+
     print(
         "Reference host passed acceptance, rejection, failure and malformed receipt checks."
     )
