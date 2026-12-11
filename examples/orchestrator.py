@@ -91,7 +91,9 @@ async def run(a):
         ):
             raise ValueError
         if child.returncode == 0 and (
-            "report" not in reply or reply.get("exit_code") != 0
+            "report" not in reply
+            or type(reply.get("exit_code")) is not int
+            or reply["exit_code"] != 0
         ):
             raise ValueError
         if child.returncode and not re.fullmatch(r"[A-Z_]{1,40}", reply["error"]):
