@@ -53,6 +53,15 @@ def report_metadata(root, ident):
     return {"events": events, "invalid_stream": invalid, "stop_reason": stop}
 
 
+def reject_duplicate_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate receipt key")
+        obj[key] = value
+    return obj
+
+
 async def run(a):
     # The host can service other tasks while the OS delivers process completion.
     child = await asyncio.create_subprocess_exec(
@@ -77,7 +86,10 @@ async def run(a):
     try:
         if len(data) > 384 or data.count(b"\n") != 1 or not data.endswith(b"\n"):
             raise ValueError
-        reply = json.loads(data[:-1].decode("utf-8"))
+        reply = json.loads(
+            data[:-1].decode("utf-8"),
+            object_pairs_hook=reject_duplicate_keys,
+        )
         if (
             reply["status"]
             != {0: "completed", 1: "failed", 2: "unknown"}[child.returncode]
