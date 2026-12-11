@@ -25,12 +25,13 @@ jobs:
           persist-credentials: false
       - name: Determine verification scope
         id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           full=true
-          if test -n "$BASE_SHA"; then
-            full=$(python3 formal/ci_scope.py "$BASE_SHA")
+          if test "$GITHUB_EVENT_NAME" = pull_request; then
+            # Classify the checked-out merge tree against its actual base.
+            # The base SHA in the event payload can lag behind the merge ref.
+            git rev-parse --verify 'HEAD^2' >/dev/null
+            full=$(python3 formal/ci_scope.py 'HEAD^1')
           fi
           case "$full" in true|false) ;; *) exit 1 ;; esac
           printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
