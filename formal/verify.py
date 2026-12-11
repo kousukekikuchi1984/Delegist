@@ -26,6 +26,12 @@ def run(*command: str, succeeds: bool = True) -> tuple[str, float]:
     return output, elapsed
 
 
+def measured(stage: str, *command: str) -> tuple[str, float]:
+    output, elapsed = run(*command)
+    print(json.dumps({"stage": stage, "seconds": round(elapsed, 3)}), flush=True)
+    return output, elapsed
+
+
 def check_dependency_sources(manifest: bytes, *, require_all: bool) -> None:
     for package in json.loads(manifest)["packages"]:
         checkout = ROOT / ".lake" / "packages" / package["name"]
@@ -65,18 +71,18 @@ def main() -> None:
             raise SystemExit(f"Proof bypass marker in {source.name}")
 
     check_dependency_sources(locked, require_all=False)
-    _, retrieve = run("lake", "env", "true")
+    _, retrieve = measured("lake_dependency_retrieval_and_config", "lake", "env", "true")
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
     check_dependency_sources(locked, require_all=True)
     # cvc5's package target runs its native preparation before the Veil import build.
-    _, cvc5 = run("lake", "build", "@cvc5")
-    _, dependencies = run("lake", "build", "+Veil")
-    output, project = run("lake", "build")
+    _, cvc5 = measured("cvc5_dependency_build", "lake", "build", "@cvc5")
+    _, dependencies = measured("veil_dependency_build", "lake", "build", "+Veil")
+    output, project = measured("project_build", "lake", "build")
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
 
-    vector_output, vectors = run("lake", "env", "lean", "--run", "Vectors.lean")
+    vector_output, vectors = measured("shared_vectors", "lake", "env", "lean", "--run", "Vectors.lean")
     print(vector_output.strip())
     replay = 0.0
     if "Audited " not in output:
@@ -122,6 +128,7 @@ def main() -> None:
     elapsed = monotonic() - start
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
+    lean_stages = proof_timings(output)
     profile = {
         "lake_dependency_retrieval_and_config": retrieve,
         "cvc5_dependency_build": cvc5,
@@ -129,7 +136,8 @@ def main() -> None:
         "project_build_including_proof_phases": project,
         "shared_vectors": vectors,
         "positive_replay": replay,
-        **proof_timings(output),
+        "other_project_compilation": max(0.0, (replay or project) - sum(lean_stages.values())),
+        **lean_stages,
         "mutation_batch_wall": mutation_wall,
         "python_cpu": process_time() - python_start,
         "driver_wall_outside_subprocesses_and_mutation_batch": (
