@@ -165,3 +165,51 @@ echo '{"status":"completed"}'
         pass
     else:
         raise AssertionError("untrusted metadata admitted")
+
+    # Diagnostic reports must be UTF-8, while the completed receipt remains valid
+    # and independently accepted for every report encoding.
+    encoding_ident = "exec-Enc123enc123"
+    encoding_report = artifact_root(home) / encoding_ident / "report.json"
+    encoding_report.parent.mkdir()
+    encoding_receipt = base / "encoding.receipt"
+    encoding_receipt.write_bytes(
+        json.dumps(
+            {
+                "status": "completed",
+                "id": encoding_ident,
+                "exit_code": 0,
+                "report": f"{encoding_ident}/report.json",
+            },
+            separators=(",", ":"),
+        ).encode()
+        + b"\n"
+    )
+    encoding_delegist = base / "encoding-delegist"
+    encoding_delegist.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"sys.stdout.buffer.write(open({str(encoding_receipt)!r}, 'rb').read())\n"
+    )
+    encoding_delegist.chmod(0o700)
+    encoding_verifier = base / "encoding-verify"
+    encoding_verifier.write_text("#!/bin/sh\nexit 0\n")
+    encoding_verifier.chmod(0o700)
+    encoding_args = list(args)
+    encoding_args[3] = encoding_delegist
+    encoding_args[encoding_args.index("--verify") + 1] = encoding_verifier
+    report_json = json.dumps(
+        {"events": 7, "invalid_stream": False, "stop_reason": "end_turn"}
+    )
+    for encoding, expected_diagnostics in (
+        ("utf-8", {"events": 7, "invalid_stream": False, "stop_reason": "end_turn"}),
+        ("utf-16", {"error": "UNREADABLE_REPORT"}),
+        ("utf-32", {"error": "UNREADABLE_REPORT"}),
+    ):
+        encoding_report.write_bytes(report_json.encode(encoding))
+        r = subprocess.run(encoding_args, env=env, capture_output=True, timeout=20)
+        assert r.returncode == 0
+        assert json.loads(r.stdout) == {
+            "id": encoding_ident,
+            "status": "completed",
+            "verified": True,
+        }
+        assert json.loads(r.stderr) == expected_diagnostics
