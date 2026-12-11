@@ -1,6 +1,7 @@
 """Install the packaged native binary, then reject a corrupt artifact."""
 
 import argparse
+from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
@@ -45,7 +46,12 @@ with tempfile.TemporaryDirectory() as directory:
     version = subprocess.run([name, "--version"], check=True, capture_output=True)
     assert version.stdout == f"delegist {args.version.removeprefix('v')}\n".encode()
     assert not version.stderr
-    (asset,) = [file for file in assets.iterdir() if file.suffix != ".sha256"]
+    os_name = "macos" if args.target.endswith("-apple-darwin") else "linux"
+    arch = args.target.split("-", 1)[0]
+    asset = assets / f"delegist-{args.version}-{os_name}-{arch}"
+    checksum = assets / f"{asset.name}.sha256"
+    assert set(assets.iterdir()) == {asset, checksum}
+    assert checksum.read_text() == sha256(binary.read_bytes()).hexdigest() + "\n"
     with asset.open("ab") as f:
         f.write(b"corrupt")
     result = subprocess.run(install, env=env, capture_output=True)

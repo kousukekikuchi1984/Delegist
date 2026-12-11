@@ -9,7 +9,7 @@ case "$version" in *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 number='(0|[1-9][0-9]*)'
 identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
 printf '%s\n' "$version" | LC_ALL=C grep -Eq "^v$number\.$number\.$number(-$identifier(\.$identifier)*)?$" ||
-    fail "Expected a release version such as v0.1.0-alpha.1"
+    fail "Expected a release version such as v0.1.0-alpha.2"
 
 case $(uname -s) in
     Linux) os=linux ;;

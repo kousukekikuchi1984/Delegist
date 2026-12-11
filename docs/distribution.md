@@ -26,7 +26,7 @@ CI produces a binary named `delegist-vVERSION-OS-ARCH` and a corresponding `.sha
 For local packaging, use the same script with an already built native or cross-compiled binary.
 
 ```sh
-sh scripts/package-release.sh v0.1.0-alpha.1 aarch64-apple-darwin \
+sh scripts/package-release.sh v0.1.0-alpha.2 aarch64-apple-darwin \
   target/aarch64-apple-darwin/release/delegist dist
 ```
 

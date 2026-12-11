@@ -15,9 +15,10 @@ Use immutable annotated Git tags named `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PAT
 | Version | Milestone |
 | --- | --- |
 | [`v0.1.0-alpha.1`](releases/v0.1.0-alpha.1.md) | Verified implementation and formal verification checkpoint |
-| `v0.1.0-alpha.2` | Additional review feedback addressed |
-| `v0.1.0-rc.1` | Successful GrokBot-to-Codex integration |
+| [`v0.1.0-alpha.2`](releases/v0.1.0-alpha.2.md) | Native ACP Integration checkpoint |
+| `v0.1.0-rc.1` | Validate the GrokBot-to-Codex path and operational handling of failed, unknown, and missing receipts |
 | `v0.1.0` | Accepted MVP and initial public release |
-| `v0.2.0` | Possible native Rust ACP client migration |
 
-These milestones describe an intended sequence. Dates and potential features remain open. Add alpha and release candidate iterations as needed.
+The [native Rust ACP migration](https://github.com/kousukekikuchi1984/Delegist/pull/11) is complete. The December 18 continuation evaluation is pending.
+
+These milestones describe the checkpoint sequence. Dates and potential features remain open. Add alpha and release candidate iterations as needed.
