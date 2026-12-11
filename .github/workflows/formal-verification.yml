@@ -1,20 +1,19 @@
 name: Formal verification
 on:
   push:
-    branches: ['**']
-    paths:
-      - 'formal/**'
-      - 'src/**'
-      - 'tests/**'
-      - 'Cargo.*'
-      - 'docs/architecture.md'
-      - 'docs/security.md'
-      - '.github/workflows/formal-verification.yml'
-  # Always report the formal check on pull requests.
+    branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      benchmark:
+        description: Measure cold and warm dependency builds in the same job
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: formal-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -22,26 +21,72 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.3
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: Install pinned Lean and Veil build prerequisites
+      - name: Determine verification scope
+        id: scope
         run: |
+          full=true
+          if test "$GITHUB_EVENT_NAME" = pull_request; then
+            # Classify the checked-out merge tree against its actual base.
+            # The base SHA in the event payload can lag behind the merge ref.
+            git rev-parse --verify 'HEAD^2' >/dev/null
+            full=$(python3 formal/ci_scope.py 'HEAD^1')
+          fi
+          case "$full" in true|false) ;; *) exit 1 ;; esac
+          printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
+          if test "$full" = false; then
+            printf '%s\n' 'Documentation-only change. Full formal verification is outside this change scope.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install pinned Lean and Veil build prerequisites
+        if: steps.scope.outputs.full == 'true'
+        id: toolchain
+        run: |
+          start=$SECONDS
           expected=leanprover/lean4:v4.35.0
           test "$(cat formal/lean-toolchain)" = "$expected"
           sudo apt-get update
           sudo apt-get install -y clang-15 lld-15 libc++-15-dev libc++abi-15-dev
           sudo update-alternatives --install /usr/bin/cc cc /usr/bin/clang-15 100
+          printf 'build_prerequisites_seconds=%s\n' "$((SECONDS-start))"
+          compiler=$(dpkg-query -W clang-15 lld-15 libc++-15-dev libc++abi-15-dev | sha256sum)
+          printf 'compiler=%s\n' "${compiler%% *}" >> "$GITHUB_OUTPUT"
+          start=$SECONDS
           archive="$RUNNER_TEMP/lean.tar.zst"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst \
-            --output "$archive"
+          curl --fail --silent --show-error --location --retry 3             https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst             --output "$archive"
           sha=7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
           printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
           mkdir "$RUNNER_TEMP/lean"
           tar --zstd -xf "$archive" -C "$RUNNER_TEMP/lean" --strip-components=1
           printf '%s\n' "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+          printf 'lean_toolchain_seconds=%s\n' "$((SECONDS-start))"
+      - name: Restore pinned Lake dependencies
+        if: steps.scope.outputs.full == 'true' && !inputs.benchmark
+        id: lake
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: formal/.lake/packages
+          key: formal-lake-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json', 'formal/lakefile.toml', '.github/workflows/formal-verification.yml') }}
       - name: Check proofs and execution model
-        run: python3 formal/verify.py
-      - name: Check Rust conformance
+        if: steps.scope.outputs.full == 'true'
+        run: python3 formal/verify.py --mutation-jobs 3
+      - name: Profile warm dependencies with fresh project proofs
+        if: steps.scope.outputs.full == 'true' && inputs.benchmark
         run: |
+          mv formal/.lake/build "$RUNNER_TEMP/formal-cold-project-build"
+          python3 formal/verify.py --mutation-jobs 3
+      - name: Check Rust conformance
+        if: steps.scope.outputs.full == 'true'
+        run: |
+          start=$SECONDS
           rustup toolchain install 1.90.0 --profile minimal
+          printf 'rust_toolchain_seconds=%s\n' "$((SECONDS-start))"
+          start=$SECONDS
           cargo +1.90.0 test --locked --all-features
+          printf 'rust_conformance_seconds=%s\n' "$((SECONDS-start))"
+      - name: Save validated Lake dependencies from main
+        if: steps.scope.outputs.full == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lake.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: formal/.lake/packages
+          key: ${{ steps.lake.outputs.cache-primary-key }}
