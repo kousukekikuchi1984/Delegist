@@ -194,6 +194,68 @@ fn permission_denial_is_a_local_action_even_when_request_ids_overlap() {
 }
 
 #[test]
+fn transport_fault_after_permission_denial_preserves_the_denial() {
+    let host = Host::new();
+    host.backend(
+        "2.13.0",
+        "handshake; permission_request; printf '{broken\n'",
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 1, "{receipt}");
+    assert_eq!(receipt["error"], "PERMISSION_DENIED");
+    let report: Value = serde_json::from_slice(
+        &fs::read(host.report_root().join(receipt["report"].as_str().unwrap())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["invalid_stream"], true);
+}
+
+#[test]
+fn a_permission_request_for_another_session_aborts_without_a_decision() {
+    let host = Host::new();
+    host.backend(
+        "2.13.0",
+        r#"
+        handshake
+        printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"foreign","toolCall":{"toolCallId":"t"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}'
+        if IFS= read -r response; then printf '%s' "$response" > "$HOME/permission"; fi
+        "#,
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2, "{receipt}");
+    assert_eq!(receipt["error"], "EXECUTION_STATE_UNAVAILABLE");
+    assert!(!host.home.join("permission").exists());
+}
+
+#[test]
+fn raw_exit_five_with_end_turn_is_unknown() {
+    let host = Host::new();
+    host.backend("2.13.0", "handshake; complete; exit 5");
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2, "{receipt}");
+    assert_eq!(receipt["error"], "EXECUTION_STATE_UNAVAILABLE");
+    assert_eq!(receipt["exit_code"], 5);
+}
+
+#[test]
+fn exit_timeout_after_end_turn_is_unknown() {
+    let host = Host::new();
+    host.backend(
+        "2.13.0",
+        "handshake; complete; exec 1>&-; exec /bin/sleep 15",
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2, "{receipt}");
+    assert_eq!(receipt["error"], "EXECUTION_STATE_UNAVAILABLE");
+    let report: Value = serde_json::from_slice(
+        &fs::read(host.report_root().join(receipt["report"].as_str().unwrap())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["stop_reason"], "end_turn");
+    assert_eq!(report["invalid_stream"], true);
+}
+
+#[test]
 fn filesystem_and_terminal_requests_cannot_invoke_client_services() {
     let host = Host::new();
     host.backend(
@@ -397,6 +459,24 @@ fn incompatible_protocol_never_receives_a_prompt() {
         printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":2}}'
         if IFS= read -r request; then printf '%s' "$request" > "$HOME/unexpected"; fi
     "#,
+    );
+    let (code, receipt) = host.call(&host.args(), "request");
+    assert_eq!(code, 2, "{receipt}");
+    assert!(!host.home.join("unexpected").exists());
+}
+
+#[test]
+fn invalid_session_never_receives_a_prompt() {
+    let host = Host::new();
+    host.backend(
+        "2.13.0",
+        r#"
+        IFS= read -r request || exit 90
+        printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+        IFS= read -r request || exit 90
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"sessionId":""}}'
+        if IFS= read -r request; then printf '%s' "$request" > "$HOME/unexpected"; fi
+        "#,
     );
     let (code, receipt) = host.call(&host.args(), "request");
     assert_eq!(code, 2, "{receipt}");

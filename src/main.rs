@@ -569,18 +569,33 @@ mod tests {
     fn classifier_matches_the_formal_outcome_vectors() {
         for row in include_str!("../tests/fixtures/formal-outcomes.tsv").lines() {
             let fields: Vec<_> = row.split('\t').collect();
-            let [exit, terminal, validity, expected_status, expected_error] = fields[..] else {
+            let [
+                exit,
+                terminal,
+                validity,
+                denial,
+                expected_status,
+                expected_error,
+            ] = fields[..]
+            else {
                 panic!("invalid outcome vector {row:?}");
             };
-            // These values label abstract model states, independently of OS process codes.
-            let end = match exit {
-                "0" => OutcomeEvidence::Clean,
-                "1" => OutcomeEvidence::PromptError,
-                "5" => OutcomeEvidence::Denied,
-                _ => OutcomeEvidence::Other,
+            let code = if exit == "signal" {
+                None
+            } else {
+                Some(exit.parse::<i32>().unwrap())
             };
             let evidence = Evidence {
-                invalid: validity == "invalid",
+                invalid: match validity {
+                    "valid" => false,
+                    "invalid" => true,
+                    _ => panic!("invalid stream flag {row:?}"),
+                },
+                denied: match denial {
+                    "denied" => true,
+                    "no_denial" => false,
+                    _ => panic!("invalid denial flag {row:?}"),
+                },
                 prompt_error: terminal == "prompt_error",
                 stop: match terminal {
                     "absent" | "prompt_error" => None,
@@ -588,7 +603,7 @@ mod tests {
                 },
                 ..Evidence::default()
             };
-            let (status, error) = outcome(end, &evidence);
+            let (status, error) = outcome(classify_exit(code, &evidence), &evidence);
             assert_eq!(serde_json::json!(status), expected_status, "{row}");
             assert_eq!(
                 serde_json::json!(error).as_str(),
