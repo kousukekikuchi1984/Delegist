@@ -81,6 +81,16 @@ echo '{"status":"completed"}'
         "one-final-newline": (framing_body + b"\n", 0, 1),
         "no-final-newline": (framing_body, 2, 0),
         "extra-blank-line": (framing_body + b"\n\n", 2, 0),
+        "boolean-exit-code": (
+            framing_body.replace(b'"exit_code":0', b'"exit_code":false') + b"\n",
+            2,
+            0,
+        ),
+        "float-exit-code": (
+            framing_body.replace(b'"exit_code":0', b'"exit_code":0.0') + b"\n",
+            2,
+            0,
+        ),
     }
     for name, (receipt, expected_rc, expected_runs) in framing_cases.items():
         receipt_file = base / f"{name}.receipt"
