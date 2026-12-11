@@ -20,18 +20,24 @@ def run(*command: str, succeeds: bool = True) -> tuple[str, float]:
     elapsed = monotonic() - start
     output = result.stdout + result.stderr
     if (result.returncode == 0) != succeeds:
-        raise SystemExit(output[-12000:])
+        errors = "\n".join(line for line in output.splitlines()
+                           if line.startswith(("error:", "fatal:", "✖")))
+        raise SystemExit(errors[-8000:] + "\n" + output[-12000:])
     return output, elapsed
 
 
-def check_dependency_sources(manifest: bytes) -> None:
+def check_dependency_sources(manifest: bytes, *, require_all: bool) -> None:
     for package in json.loads(manifest)["packages"]:
         checkout = ROOT / ".lake" / "packages" / package["name"]
+        if not require_all and not checkout.exists():
+            continue
         command = ("git", "-C", str(checkout))
         revision, _ = run(*command, "rev-parse", "HEAD")
         if package["type"] != "git" or revision.strip() != package["rev"]:
             raise SystemExit(f"Unexpected Lake dependency revision in {checkout.name}")
-        run(*command, "diff", "--quiet", "HEAD", "--")
+        changes, _ = run(*command, "diff", "--name-only", "HEAD", "--")
+        if changes:
+            raise SystemExit(f"Modified Lake dependency checkout {checkout.name}: {changes.strip()}")
 
 
 def proof_timings(output: str) -> dict[str, float]:
@@ -58,14 +64,15 @@ def main() -> None:
         if re.search(r"\b(sorry|admit|axiom|native_decide)\b", source.read_text()):
             raise SystemExit(f"Proof bypass marker in {source.name}")
 
-    if (ROOT / ".lake" / "packages").exists():
-        check_dependency_sources(locked)
-    _, retrieve = run("lake", "--no-cache", "env", "true")
+    check_dependency_sources(locked, require_all=False)
+    _, retrieve = run("lake", "env", "true")
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
-    check_dependency_sources(locked)
-    _, dependencies = run("lake", "--no-cache", "build", "+Veil")
-    output, project = run("lake", "--no-cache", "build")
+    check_dependency_sources(locked, require_all=True)
+    # cvc5's package target runs its native preparation before the Veil import build.
+    _, cvc5 = run("lake", "build", "@cvc5")
+    _, dependencies = run("lake", "build", "+Veil")
+    output, project = run("lake", "build")
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
 
@@ -117,7 +124,8 @@ def main() -> None:
         raise SystemExit("Lake modified the locked dependency manifest")
     profile = {
         "lake_dependency_retrieval_and_config": retrieve,
-        "lake_dependency_build": dependencies,
+        "cvc5_dependency_build": cvc5,
+        "veil_dependency_build": dependencies,
         "project_build_including_proof_phases": project,
         "shared_vectors": vectors,
         "positive_replay": replay,
@@ -125,7 +133,7 @@ def main() -> None:
         "mutation_batch_wall": mutation_wall,
         "python_cpu": process_time() - python_start,
         "driver_wall_outside_subprocesses_and_mutation_batch": (
-            elapsed - retrieve - dependencies - project - vectors - replay - mutation_wall
+            elapsed - retrieve - cvc5 - dependencies - project - vectors - replay - mutation_wall
         ),
     }
     print(json.dumps({
