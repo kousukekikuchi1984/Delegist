@@ -1,34 +1,20 @@
 # Compatibility and verification
 
-| Layer | Contract | Evidence on 2026-12-10 |
-|---|---|---|
-| Dispatcher | Rust 2024 single package, foreground Unix binary | Built with Rust 1.90.0 on arm64 macOS. No unsafe code in the package. Ubuntu and macOS CI configured. No local Linux execution claimed. |
-| acpx | Exactly 0.23.0 from npm, Node >=22.13.0 per its package manifest | Source tag inspected. Published executable tested with Node 25.9.0 and a local mock ACP peer. Other acpx versions rejected before the turn. |
-| Codex | Preinstalled codex-acp launcher, configured [Codex ACP runtime](https://github.com/openclaw/acpx/blob/v0.23.0/agents/Codex.md) | Mock invocation verified. No provider-backed agent version certified. |
-| Claude Code | Preinstalled claude-agent-acp launcher and its configured [Claude runtime](https://github.com/openclaw/acpx/blob/v0.23.0/agents/Claude.md) | Mock invocation verified. No provider-backed agent version certified. |
-| OpenCode | Preinstalled [opencode acp](https://opencode.ai/docs/cli/acp) | Mock invocation verified including the acp argument. No provider-backed agent version certified. |
-
-Install acpx, Node and the desired agent runtime/adapter deliberately in a trusted PATH outside the workspace. No Rust compiler, Python or tokenizer is needed to run a prebuilt delegist binary. Credentials must work without interactive setup or secret environment forwarding. An existing global acpx config causes rejection. Use a separate provisioned HOME instead of deleting user configuration. Check the [security limits](security.md) before exposing tools to a repository.
+Delegist uses ACP v1 over standard input and output. The fixed launchers are `codex-acp`, `claude-agent-acp`, and `opencode acp`. Install the [pinned standalone bundles](distribution.md#runtime-provisioning-and-containers) on a trusted PATH outside the workspace. Provider credentials must work without interactive setup or environment forwarding. Review the [security boundary](security.md) before exposing an agent to a repository.
 
 ## Verification
 
-Run the standard credential-free checks in the checkout.
-
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --all-features --locked
 cargo build --release --locked
 python3 tests/reference_smoke.py
+python3 tests/adapter_preflight.py --delegist ./target/release/delegist \
+  --runtime-bin "$HOME/.local/share/delegist-runtime/runtime/bin"
 ```
 
-Rust tests replay a checked-in acpx 0.23.0 exchange (only the cwd was normalized), synthetic malformed/oversized input and a fake executable. These tests do not verify installed agents. CI also runs [token regressions](benchmarks.md).
-
-For a real upstream executable check, provision acpx 0.23.0 and Node yourself, then run the following. Use the actual Node binary path if your shell resolves node to a version-manager shim. The script supplies an isolated HOME and PATH with a mock adapter for each agent. It checks the advertised filesystem/terminal capabilities and observes acpx denying an explicit mock permission request. It makes no provider requests.
-
-```sh
-python3 tests/upstream_smoke.py --acpx "$(command -v acpx)" --node "$(command -v node)"
-```
+The Rust fixtures exercise direct ACP exchanges, including invalid replies, permission denial and bounded output. The adapter preflight checks the installed packages in an isolated HOME and sends only `initialize` before checking normal shutdown. It uses the three provisioned executables and a small set of system utilities in PATH. The [benchmark checks](benchmarks.md) compare synthetic workloads.
 
 Only with authorization for a billable provider turn, in an isolated environment with preconfigured authentication, run one smoke per desired agent.
 
@@ -36,11 +22,11 @@ Only with authorization for a billable provider turn, in an isolated environment
 python3 tests/live_smoke.py --authorize-paid-run --agent codex --delegist ./target/release/delegist
 ```
 
-This checks a fixed reply independently. No production quality, model compatibility, cancellation, workspace isolation, or cost claim follows from the mock tests. Provider billing telemetry was not collected.
+This checks a fixed reply independently. Provider behavior, billing and OS isolation need their own verification.
 
 ## Local live-agent evidence
 
-One foreground smoke per agent ran on arm64 macOS with acpx 0.23.0 and Node 25.9.0. All three used an isolated workspace and a fixed reply check. These runs predate the distribution matrix and its pinned Node release.
+One foreground smoke per agent ran on arm64 macOS with acpx 0.23.0 and Node 25.9.0. All three used an isolated workspace and a fixed reply check. These runs predate the Rust ACP client. They apply to the versions and hosts listed here.
 
 | Agent | Launcher | Observed result |
 |---|---|---|
@@ -86,4 +72,4 @@ Changing the format would require a separate migration. First inventory branches
 
 ## Licensing and packaging
 
-MIT is proposed, pending owner approval and attribution. The three direct Rust dependencies declare MIT OR Apache-2.0. acpx is an external MIT-licensed executable. Agent CLIs, adapters and providers have separate terms and are not bundled. Review locked transitive dependency notices before distributing binaries. The current LICENSE file records the proposal only.
+MIT is proposed, pending owner approval and attribution. The four direct Rust dependencies declare permissive licenses. Agent CLIs, adapters and providers have separate terms and are not bundled. Review locked transitive dependency notices before distributing binaries. The current LICENSE file records the proposal only.

@@ -11,12 +11,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = [
     ("rename_rust_symbol", "src/main.rs", "fn outcome(", "fn experimental_outcome(",
      1, "bind/broken-anchor"),
-    ("edit_bound_test", "tests/contract.rs", 'assert_eq!(receipt["status"], status, "{row}");',
-     'assert_ne!(receipt["status"], status, "{row}");', 1, "drift/verifier-modified"),
-    ("remove_bound_test_anchor", "tests/contract.rs", "fn formal_outcome_vectors_at_the_cli_boundary(",
+    ("edit_bound_test", "src/main.rs", 'assert_eq!(serde_json::json!(status), expected_status, "{row}");',
+     'assert_ne!(serde_json::json!(status), expected_status, "{row}");', 1, "drift/verifier-modified"),
+    ("remove_bound_test_anchor", "src/main.rs", "fn classifier_matches_the_formal_outcome_vectors(",
      "fn renamed_outcome_vectors(", 1, "bind/missing-verifier"),
-    ("forbidden_import", "src/events.rs", "use std::io::{self, BufRead};",
-     "use crate::version::read;\nuse std::io::{self, BufRead};",
+    ("forbidden_import", "src/events.rs", "use serde::{Deserialize, Deserializer};",
+     "use crate::version::read;\nuse serde::{Deserialize, Deserializer};",
      1, "arch/forbidden-dep"),
     ("unapproved_spec_edit", ".ael/system.k", "Use the existing completeness predicate",
      "Use a changed completeness predicate", 3, "model/readonly-spec"),
@@ -26,11 +26,11 @@ CASES = [
      "safety [completionChanged]", 1, "drift/verifier-modified"),
     ("comment_only_lean_change", "formal/Delegist/Contract.lean", "theorem completed_iff",
      "-- Explain completion evidence.\ntheorem completed_iff", 1, "drift/verifier-modified"),
-    ("equivalent_rust_edit", "src/events.rs", "    if !line.is_empty() {\n        e.invalid = true\n    }",
-     "    e.invalid |= !line.is_empty();", 0, None),
+    ("equivalent_rust_edit", "src/events.rs", 'if frame.jsonrpc != "2.0" {',
+     'if frame.jsonrpc.as_str() != "2.0" {', 0, None),
     ("false_completion", "src/main.rs",
-     'Some("cancelled") | None => (Status::Unknown, Some(ExecutionStateUnavailable)),',
-     'Some("cancelled") | None => (Status::Completed, None),', 0, None),
+     'Some(Stop::Cancelled) | None => (Status::Unknown, Some(ExecutionStateUnavailable)),',
+     'Some(Stop::Cancelled) | None => (Status::Completed, None),', 0, None),
 ]
 
 
@@ -84,7 +84,7 @@ def cargo(tree, *args, expected=0):
 
 def drift(tree, binary):
     check(tree, binary, "baseline")
-    vector_test = ("--test", "contract", "formal_outcome_vectors_at_the_cli_boundary")
+    vector_test = ("--bin", "delegist", "classifier_matches_the_formal_outcome_vectors")
     start = monotonic()
     cargo(tree, *vector_test)
     report(case="baseline", rust="shared vectors pass", seconds=round(monotonic() - start, 3))
@@ -125,7 +125,7 @@ def context(tree, binary):
     system_map = ael(tree, binary, "map").stdout
     decision = ael(tree, binary, "inspect", "decision.foreground_execution").stdout
     tasks = [
-        ("Change stream handling of a duplicate terminal event.", "src/events.rs"),
+        ("Change JSON-RPC envelope validation before accepting terminal evidence.", "src/events.rs"),
         ("Change receipt serialization while preserving the outcome after a report write failure.",
          "src/main.rs"),
     ]

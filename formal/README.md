@@ -1,6 +1,6 @@
 # Formal verification experiment
 
-The model covers one foreground execution. Lean checks the pure classification and receipt budget. Veil checks the finite lifecycle and uses symbolic trace queries to exercise representative paths. Rust tests exercise the real CLI, parser and serializer. Each layer has its own evidence and trust boundary.
+The model covers one foreground ACP v1 execution. Lean checks the classifier and receipt budget. Veil models initialization, session setup, prompt response correlation, permission denial, shutdown and receipt finalization. Rust tests exercise the classifier, CLI, parser and serializer.
 
 ## Reproduce
 
@@ -13,6 +13,6 @@ python3 formal/verify.py
 cargo +1.90.0 test --locked --all-features
 ```
 
-The first command builds the specification, checks the pure Lean theorems, reconstructs Veil’s induction obligations as Lean proofs and audits their dependencies, executes the reference vectors, requires a successful finite-state check and five symbolic reachability witnesses, and runs a faulty variant that must produce the expected violation. It emits one JSON line with the state count, witness count, mutation result and wall-clock time for the formal checks, including a Lake build and excluding toolchain installation and Cargo. The production build, release artifacts, public CLI and Agent Skill use no formal tooling.
+The first command builds the specification, checks the pure Lean theorems, reconstructs Veil’s induction obligations as Lean proofs and audits their dependencies, checks the shared outcome vectors and 12 symbolic witnesses, exhausts the reachable finite states, and requires three deliberate faults to violate their named safety properties. It emits a JSON line with state and witness counts, the number of audited induction proofs, rejected mutations and the elapsed time for the formal checks. The production build, release artifacts, public CLI and Agent Skill use no formal tooling.
 
 See [the traceability and evaluation notes](../docs/formal-verification.md) for scope, assumptions and interpretation.

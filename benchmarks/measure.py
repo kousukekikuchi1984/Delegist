@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests/fixtures"
 sys.path[:0] = [str(FIX), str(ROOT / "examples")]
 from orchestrator import artifact_root
-from scenarios import EXPECTED, answer, upstream_stderr, upstream_stdout
+from scenarios import EXPECTED, answer, native_prompt_stdout, native_setup, upstream_stderr, upstream_stdout
 
 ENCODING = tiktoken.get_encoding("cl100k_base")
 OFFICIAL = {
@@ -65,7 +65,7 @@ def measured(args, payload, env, cwd):
         return process.returncode, out.read(), err.read(), elapsed, rss
 
 
-def candidate_receipt(case, rc, out, err, raw, root):
+def candidate_receipt(case, rc, out, err, root):
     expected, upstream_exit = EXPECTED[case]
     assert not err and out.endswith(b"\n") and len(out) <= 384
     value = json.loads(out.decode("utf8"))
@@ -75,9 +75,11 @@ def candidate_receipt(case, rc, out, err, raw, root):
     report = (root / value["report"]).read_bytes()
     assert len(report) <= 8192
     record = json.loads(report)
-    assert not record["task_verified"] and record["upstream_bytes"] == len(raw)
+    native_bytes = sum(map(len, native_setup())) + len(native_prompt_stdout(case))
+    assert not record["task_verified"] and record["upstream_bytes"] == native_bytes
     assert "safe_to_retry" not in value and "retryable" not in value
-    assert value.get("exit_code") == (None if upstream_exit < 0 else upstream_exit)
+    if expected != "unknown":
+        assert value.get("exit_code") == upstream_exit
     if expected == "completed":
         assert record["untrusted_text_prefix"] == answer(case)[:1024]
         assert "error" not in value
@@ -92,59 +94,14 @@ def candidate_receipt(case, rc, out, err, raw, root):
     )
 
 
-def measure_released_acpx(args, launchers, env, work, home, commands):
-    (launchers / "node").symlink_to(args.node.resolve(strict=True))
-    for name, source in (("acpx", args.acpx), ("codex-acp", FIX / "mock-acp")):
-        launcher = launchers / name
-        launcher.unlink()
-        launcher.symlink_to(source.resolve(strict=True))
-    env = {**env, "npm_config_offline": "true"}
-    print("released_acpx case group stdout_bytes stderr_bytes stdout_tokens median_ms")
-    for case in ("short", "verbose"):
-        for group, command in commands.items():
-            samples = [
-                measured(command, case.encode(), env, work) for _ in range(args.repeats)
-            ]
-            for rc, out, err, _, _ in samples:
-                assert rc == 0
-                if group == "A":
-                    assert (
-                        json.loads(out.splitlines()[-1])["result"]["stopReason"]
-                        == "end_turn"
-                    )
-                elif group == "B":
-                    assert out.strip() == answer(case).strip().encode()
-                else:
-                    assert not err and len(out) <= 384
-                    receipt = json.loads(out)
-                    assert receipt["status"] == "completed"
-                    report = json.loads(
-                        (artifact_root(home) / receipt["report"]).read_bytes()
-                    )
-                    assert report["untrusted_text_prefix"] == answer(case)[:1024]
-            print(
-                "released_acpx",
-                case,
-                group,
-                max(len(r[1]) for r in samples),
-                max(len(r[2]) for r in samples),
-                max(tokens(r[1]) for r in samples),
-                round(statistics.median(r[3] for r in samples), 2),
-            )
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--official-skill", type=Path)
-    parser.add_argument("--acpx", type=Path)
-    parser.add_argument("--node", type=Path)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/delegist")
     parser.add_argument("--repeats", type=int, default=5)
     args = parser.parse_args()
     if args.repeats < 1 or tiktoken.__version__ != "0.12.0":
         parser.error("use positive repeats and tiktoken 0.12.0")
-    if bool(args.acpx) != bool(args.node):
-        parser.error("supply --acpx and --node together")
     binary = args.binary.resolve(strict=True)
     sizes = {
         "A": OFFICIAL,
@@ -172,8 +129,8 @@ def main():
         for path in (home, work, launchers):
             path.mkdir()
         (launchers / "python3").symlink_to(sys.executable)
-        for name in ("acpx", "codex-acp"):
-            (launchers / name).symlink_to(FIX / "fake-cli")
+        (launchers / "acpx").symlink_to(FIX / "fake-cli")
+        (launchers / "codex-acp").symlink_to(FIX / "mock-acp")
         env = {"HOME": str(home), "PATH": str(launchers)}
         run = [
             str(binary),
@@ -217,6 +174,7 @@ def main():
         for case, (expected, upstream_exit) in EXPECTED.items():
             raw, raw_error = upstream_stdout(case), upstream_stderr(case)
             for group, command in commands.items():
+                wire = (b"".join(native_setup()) + native_prompt_stdout(case)) if group == "C" else raw
                 times, memory, sizes_out, sizes_err, counts = [], [], [], [], []
                 storage = 0
                 status = "unclassified"
@@ -225,7 +183,7 @@ def main():
                     rc, out, err, ms, rss = measured(command, case.encode(), env, work)
                     if group == "C":
                         status, storage, retry_safe = candidate_receipt(
-                            case, rc, out, err, raw, artifact_root(home)
+                            case, rc, out, err, artifact_root(home)
                         )
                         classifications[expected, status] += 1
                         uncertain_marked_retry_safe += (
@@ -252,8 +210,8 @@ def main():
                 print(
                     case,
                     group,
-                    len(raw) if group != "B" else "-",
-                    tokens(raw) if group != "B" else "-",
+                    len(wire) if group != "B" else "-",
+                    tokens(wire) if group != "B" else "-",
                     max(sizes_out),
                     max(sizes_err),
                     f"{min(counts)}..{max(counts)}",
@@ -271,8 +229,6 @@ def main():
                 and len(out) <= 384
                 and json.loads(out)["status"] == "failed"
             )
-        if args.acpx:
-            measure_released_acpx(args, launchers, env, work, home, commands)
     for status in ("completed", "failed", "unknown"):
         print(status, "correct", classifications[status, status])
     false_completed = sum(

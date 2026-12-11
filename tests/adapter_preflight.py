@@ -14,15 +14,23 @@ import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--delegist", type=Path, required=True)
+parser.add_argument("--runtime-bin", type=Path, required=True)
 args = parser.parse_args()
 binary = args.delegist.resolve(strict=True)
+runtime_bin = args.runtime_bin.resolve(strict=True)
 
 with tempfile.TemporaryDirectory() as directory:
     base = Path(directory)
-    home, workspace = base / "home", base / "workspace"
+    home, workspace, utilities = (base / name for name in ("home", "workspace", "utilities"))
     home.mkdir(mode=0o700)
     workspace.mkdir()
-    env = {"HOME": str(home), "PATH": os.environ["PATH"]}
+    utilities.mkdir()
+    for name in ("basename", "cat", "dirname", "env", "readlink", "realpath", "sh", "uname"):
+        executable = shutil.which(name, path="/usr/bin:/bin")
+        if executable:
+            (utilities / name).symlink_to(executable)
+    env = {"HOME": str(home), "PATH": os.pathsep.join(map(str, (runtime_bin, utilities)))}
+    assert all(shutil.which(name, path=env["PATH"]) is None for name in ("node", "npm", "acpx"))
     result = subprocess.run(
         [binary, "doctor"], cwd=workspace, env=env, capture_output=True, timeout=25
     )
@@ -30,11 +38,6 @@ with tempfile.TemporaryDirectory() as directory:
     assert (
         result.returncode == 0 and diagnosis["pinned_dependencies_available"]
     ), diagnosis
-    for command in (["codex", "--version"], ["claude-agent-acp", "--cli", "--version"]):
-        version = subprocess.run(
-            command, env=env, cwd=workspace, check=True, capture_output=True, timeout=20
-        )
-        assert version.stdout.strip(), command
     init = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -51,7 +54,7 @@ with tempfile.TemporaryDirectory() as directory:
     env.update(
         OPENCODE_DISABLE_AUTOUPDATE="true",
         OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
-        npm_config_offline="true",
+        DISABLE_AUTOUPDATER="1",
     )
     for command in (["codex-acp"], ["claude-agent-acp"], ["opencode", "acp"]):
         executable = shutil.which(command[0], path=env["PATH"])
@@ -85,8 +88,12 @@ with tempfile.TemporaryDirectory() as directory:
                 assert (
                     message["id"] == 1 and message["result"]["protocolVersion"] == 1
                 ), command
+                child.stdin.close()
+                child.stdin = None
+                child.communicate(timeout=3)
+                assert child.returncode == 0, command
             finally:
                 if child.poll() is None:
                     with suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
-        print(command[0], "ACP initialization passed (no prompt)")
+        print(command[0], "ACP initialization and shutdown passed (no prompt)")

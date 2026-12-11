@@ -32,21 +32,21 @@ sh scripts/package-release.sh v0.1.0-alpha.1 aarch64-apple-darwin \
 
 ## Runtime provisioning and containers
 
-Outside task execution, install Node.js **24.16.0** and use the explicit provisioner to install the pinned acpx and adapter packages into an absolute, trusted prefix. Review the packages and environment before using credentials. The macOS package selection uses a baseline build for Intel. The Linux provisioner selects glibc OpenCode executables for each architecture.
+Install the standalone agent bundles in a new absolute directory outside delegated workspaces. The provisioner verifies each archive against its pinned SHA-256 before extraction. Keep the bundle files together so launchers can find their companion executables.
 
 ```sh
-sh scripts/provision-runtime.sh /opt/delegist-runtime
-export PATH="/opt/delegist-runtime/node_modules/.bin:$PATH"
+sh scripts/provision-runtime.sh "$HOME/.local/share/delegist-runtime"
+export PATH="$HOME/.local/share/delegist-runtime/runtime/bin:$PATH"
 delegist doctor
 ```
 
-Use a prefix you can write during provisioning. Keep it outside delegated workspaces. Authenticate the actual agents separately using the execution identity. Set up any native configuration, bundled plugins or provider packages required for the deployment before dispatch. Use trusted configuration. The dispatcher sets npm to offline mode. It disables automatic updates for Claude Code and OpenCode, and disables default plugins for OpenCode. Native tools and custom runtimes can still have their own installation or network behavior. An execution environment that needs to enforce that policy must restrict network egress itself.
+The provisioner uses POSIX shell, curl, standard utilities, a SHA-256 utility, and tar or unzip. It installs Codex ACP 2.13.0 from [Brevilabs' independent package](https://github.com/Brevilabs/codex-acp-binary/releases/tag/v2.13.0), [Claude Agent ACP 0.116.0](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.116.0), and [OpenCode 1.19.6](https://github.com/anomalyco/opencode/releases/tag/v1.19.6). Their archives contain third-party executables and embedded runtimes. Delegist ships its own Rust executable and skill separately. Authenticate the selected agent under the execution identity before dispatch.
 
-The two Linux dispatcher builds use static musl and CI runs them in restricted Alpine containers. Running the dispatcher in Alpine does not imply that the full glibc backend bundle works in Alpine. Use a compatible runtime environment such as a Debian-based Node image for the provisioned agents, or independently verify the musl versions of all required agent binaries before use. Docker is used for the Linux CI check. A container service is optional for users. This repository does not ship an OCI image.
+The two Linux dispatcher builds use static musl and CI runs them in restricted Alpine containers. The provided Linux agent bundles target glibc. Use a compatible execution environment for those bundles. The Intel OpenCode bundle uses its baseline build.
 
 ## What the checks establish
 
 - A cross-build and binary header check establish the target format. Native CI also executes the binary, tests the installation and runs the Rust contract tests and Python fixtures.
-- CI starts each pinned real ACP adapter with an isolated HOME and sends only `initialize`. It checks the bundled Codex and Claude binaries separately. A separate fixture drives real acpx through `delegist` and checks ACP permission denial.
+- CI starts each pinned real ACP adapter with an isolated HOME and sends only `initialize`. The Rust integration tests run Delegist against mock ACP peers and exercise default permission denial.
 - `delegist doctor` prints platform, version-probe and policy information as JSON. Exit 0 means its local pinned version probes passed. Exit 1 means a dependency differs, could not be checked or is unavailable, or the environment failed validation. Run it from the proposed workspace, as it uses the dispatcher's working-directory and PATH checks.
-- Neither the version probes nor the credential-free CI send prompts. Authentication, actual model replies, provider behavior and OS-level sandbox enforcement require separate checks. A live-agent outcome applies only to the recorded platform and dependency versions.
+- The version probes and real-adapter check make no inference requests. Mock peers receive synthetic prompts. Authentication, actual model replies, provider behavior and OS-level sandbox enforcement require separate checks. A live-agent outcome applies only to the recorded platform and dependency versions.

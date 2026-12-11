@@ -5,14 +5,14 @@
         "tests::contract::preflight_errors": {
           "file": "tests/contract.rs",
           "signature_hash": "57fecfe459e7a589fbb0c50a3d3b4c05210aea1ba0fadc943342d5250f895989",
-          "body_hash": "2ed126016aa88b5bed745def4c826f01646ce340d8feb1d2b8d8502cfce5f468"
+          "body_hash": "77ea9cba655f219e275bf3cc94a27d3163149a60e7ba3f9bc88453d3c57413e5"
         }
       }
     },
     "invariant.INV-003": {
       "verifier_files": {
         "formal/Delegist/Contract.lean": {
-          "content_hash": "5916cbf29c6be1d59449e026b1b2ede70068de2bd15f87af95be62119d45f576"
+          "content_hash": "ef698992ffa4f61265618a2ede5873b7bc2af097c0269f721c94da3724f34c33"
         }
       },
       "verifier_symbols": {
@@ -26,51 +26,60 @@
     "invariant.INV-004": {
       "verifier_files": {
         "formal/Delegist/Contract.lean": {
-          "content_hash": "5916cbf29c6be1d59449e026b1b2ede70068de2bd15f87af95be62119d45f576"
+          "content_hash": "ef698992ffa4f61265618a2ede5873b7bc2af097c0269f721c94da3724f34c33"
         },
         "formal/Delegist/Lifecycle.lean": {
-          "content_hash": "074389d06cccaea31ce15c61ff40a0162bcd2214ea5db6305480c85e927c9051"
+          "content_hash": "13d73e477025d8fe22781a61c1751b48b0612b0f86ff9b99d95f04d99eda88d4"
         }
       },
       "verifier_symbols": {
-        "tests::contract::formal_outcome_vectors_at_the_cli_boundary": {
+        "crate::tests::classifier_matches_the_formal_outcome_vectors": {
+          "file": "src/main.rs",
+          "signature_hash": "6843da670cec6fea00ecefba2762dda4da93cfd4c837b78f74e4a2d20c0a9cf1",
+          "body_hash": "65d3237381a58c455712b458d4201db7911b4dbae994ae5d555ca970e602c2ab"
+        },
+        "tests::contract::malformed_oversized_and_mismatched_frames_cannot_complete": {
           "file": "tests/contract.rs",
-          "signature_hash": "d879f7ef636a36ea7c95a8695afd4692ef2586a9203320949ab4dcbd64216148",
-          "body_hash": "5812ae34147f33e309eea58c1143cb301dad86fd1b7eba7d577dee28e5df73b9"
+          "signature_hash": "cd4fc462f8b2ef9a25ca23785a2ffbf8bbfe7ecabb6463a6b6bf8854a429a28f",
+          "body_hash": "3cd9c8636cbc6b70b5b879aeb50bec6d1492ebce64ce22fc104a26c242465603"
         }
       }
     },
     "invariant.INV-005": {
       "verifier_files": {
         "formal/Delegist/Contract.lean": {
-          "content_hash": "5916cbf29c6be1d59449e026b1b2ede70068de2bd15f87af95be62119d45f576"
+          "content_hash": "ef698992ffa4f61265618a2ede5873b7bc2af097c0269f721c94da3724f34c33"
         },
         "formal/Delegist/Lifecycle.lean": {
-          "content_hash": "074389d06cccaea31ce15c61ff40a0162bcd2214ea5db6305480c85e927c9051"
+          "content_hash": "13d73e477025d8fe22781a61c1751b48b0612b0f86ff9b99d95f04d99eda88d4"
         }
       },
       "verifier_symbols": {
+        "crate::tests::classifier_matches_the_formal_outcome_vectors": {
+          "file": "src/main.rs",
+          "signature_hash": "6843da670cec6fea00ecefba2762dda4da93cfd4c837b78f74e4a2d20c0a9cf1",
+          "body_hash": "65d3237381a58c455712b458d4201db7911b4dbae994ae5d555ca970e602c2ab"
+        },
         "crate::tests::report_write_failure_overrides_terminal_evidence": {
           "file": "src/main.rs",
           "signature_hash": "d4cde81d7594157763fca8d6a29622aa8b8d79ed65f76e07a7d97efd6c476ac9",
-          "body_hash": "b379af0c49f0892aacfd81fa73b4dbca842f86a7aee1ee42a817f09b8929212c"
-        },
-        "tests::contract::formal_outcome_vectors_at_the_cli_boundary": {
-          "file": "tests/contract.rs",
-          "signature_hash": "d879f7ef636a36ea7c95a8695afd4692ef2586a9203320949ab4dcbd64216148",
-          "body_hash": "5812ae34147f33e309eea58c1143cb301dad86fd1b7eba7d577dee28e5df73b9"
+          "body_hash": "dc8a3edba8c61ef9963f9b37399478d2d9414b3d6e3e4f5be27e47c9175f6227"
         }
       }
     },
     "component.dispatcher": {
       "signatures": {
+        "crate::classify_exit": {
+          "file": "src/main.rs",
+          "signature_hash": "d1ea2e2e53fd2774c447d25d2f0f117b69f07405e263ae64010cbacd25488881"
+        },
         "crate::execute": {
           "file": "src/main.rs",
           "signature_hash": "38c6dd96dd37ce5630ae3bc1f5eaae73c97f484f0b77270dd03b0a8e9f053ff4"
         },
         "crate::outcome": {
           "file": "src/main.rs",
-          "signature_hash": "60d21f7050f9789c4595e96dcee93840b310c1d2feff4f7f4836ea3af79e1b52"
+          "signature_hash": "143f004155ac43543a79193130043e07f22d1eef8b16a076318f399b77e4614c"
         }
       }
     },

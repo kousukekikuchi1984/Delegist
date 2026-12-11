@@ -71,9 +71,10 @@ ael.Decision("foreground_execution") {
 }
 
 impl.Bind(ref.component("dispatcher")) {
-    owns = [impl.glob("src/main.rs")]
+    owns = [impl.glob("src/main.rs"), impl.glob("src/acp.rs")]
     code = [
         impl.symbol("outcome", "src/main.rs"),
+        impl.symbol("classify_exit", "src/main.rs"),
         impl.symbol("execute", "src/main.rs"),
     ]
 }
@@ -101,15 +102,16 @@ impl.Bind(ref.invariant("INV-004")) {
     verified_by = [
         impl.file("formal/Delegist/Contract.lean", "Lean completed_iff"),
         impl.file("formal/Delegist/Lifecycle.lean", "Veil noFalseCompletion"),
-        impl.symbol("formal_outcome_vectors_at_the_cli_boundary", "tests/contract.rs"),
+        impl.symbol("malformed_oversized_and_mismatched_frames_cannot_complete", "tests/contract.rs"),
+        impl.symbol("tests::classifier_matches_the_formal_outcome_vectors", "src/main.rs"),
     ]
 }
 
 impl.Bind(ref.invariant("INV-005")) {
     verified_by = [
         impl.file("formal/Delegist/Contract.lean", "Lean unknown_iff and lost_artifact_unknown"),
-        impl.file("formal/Delegist/Lifecycle.lean", "Veil sealedOutcome and unknownReceipt"),
-        impl.symbol("formal_outcome_vectors_at_the_cli_boundary", "tests/contract.rs"),
+        impl.file("formal/Delegist/Lifecycle.lean", "Veil sealedOutcome, lostArtifactIsUnknown and unknownReceipt"),
+        impl.symbol("tests::classifier_matches_the_formal_outcome_vectors", "src/main.rs"),
         impl.symbol("tests::report_write_failure_overrides_terminal_evidence", "src/main.rs"),
     ]
 }
