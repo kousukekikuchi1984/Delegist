@@ -62,6 +62,36 @@ def reject_duplicate_keys(pairs):
     return obj
 
 
+def parse_receipt(data, returncode):
+    if len(data) > 384 or data.count(b"\n") != 1 or not data.endswith(b"\n"):
+        raise ValueError
+    reply = json.loads(
+        data[:-1].decode("utf-8"),
+        object_pairs_hook=reject_duplicate_keys,
+    )
+    if (
+        reply["status"]
+        != {0: "completed", 1: "failed", 2: "unknown"}[returncode]
+    ):
+        raise ValueError
+    ident = reply.get("id", "")
+    if "id" in reply and not re.fullmatch(r"exec-[A-Za-z0-9]{12}", ident):
+        raise ValueError
+    if "report" in reply and (
+        not ident or reply["report"] != f"{ident}/report.json"
+    ):
+        raise ValueError
+    if returncode == 0 and (
+        "report" not in reply
+        or type(reply.get("exit_code")) is not int
+        or reply["exit_code"] != 0
+    ):
+        raise ValueError
+    if returncode and not re.fullmatch(r"[A-Z_]{1,40}", reply["error"]):
+        raise ValueError
+    return reply, ident
+
+
 async def run(a):
     # The host can service other tasks while the OS delivers process completion.
     child = await asyncio.create_subprocess_exec(
@@ -84,32 +114,7 @@ async def run(a):
         data.extend(chunk[: 385 - len(data)])
     await child.wait()
     try:
-        if len(data) > 384 or data.count(b"\n") != 1 or not data.endswith(b"\n"):
-            raise ValueError
-        reply = json.loads(
-            data[:-1].decode("utf-8"),
-            object_pairs_hook=reject_duplicate_keys,
-        )
-        if (
-            reply["status"]
-            != {0: "completed", 1: "failed", 2: "unknown"}[child.returncode]
-        ):
-            raise ValueError
-        ident = reply.get("id", "")
-        if "id" in reply and not re.fullmatch(r"exec-[A-Za-z0-9]{12}", ident):
-            raise ValueError
-        if "report" in reply and (
-            not ident or reply["report"] != f"{ident}/report.json"
-        ):
-            raise ValueError
-        if child.returncode == 0 and (
-            "report" not in reply
-            or type(reply.get("exit_code")) is not int
-            or reply["exit_code"] != 0
-        ):
-            raise ValueError
-        if child.returncode and not re.fullmatch(r"[A-Z_]{1,40}", reply["error"]):
-            raise ValueError
+        reply, ident = parse_receipt(data, child.returncode)
     except (KeyError, TypeError, ValueError):
         print('{"status":"unknown","error":"UNREADABLE_RECEIPT"}')
         return 2

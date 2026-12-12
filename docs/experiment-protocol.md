@@ -39,6 +39,10 @@ Collect actual orchestrator input, cached input when available, and output token
 
 Report per-task paired B/C differences, trial counts, median and spread, pass rate and uncertainty/unsupported counts. Separate correctness failures from transport failure. Compare full host cost only within matched trials that have actual usage. Retain the skill-only option if the receipt adds cost or loses necessary information without a compensating benefit.
 
+## Reproducible fixtures
+
+Use the [GrokBot operator guide](../benchmarks/operational/README.md) for the credential-free fault drill, frozen task cards, matched command plans and versioned JSONL aggregation. Record executor and context experiment results in their linked issues.
+
 ## First integration with GrokBot and Codex
 
 Start with one authorized Group C bug-fix trial. Run Group B on an equivalent fresh worktree for the primary comparison when authorized. Use the same pinned Codex adapter, provider configuration, prompt bytes, verifier, effective sandbox and credential scope. Keep the host model, caches and acceptance policy comparable. Separate the accounts for host and worker token usage in the measurements.
