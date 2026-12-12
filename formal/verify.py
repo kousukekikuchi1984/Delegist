@@ -116,6 +116,77 @@ def normalize_inventory(records) -> dict[str, list[str]]:
     return proofs
 
 
+def profile_lifecycle_behavior(path: Path, source: str, expected: tuple[int, int], setup: Path):
+    def mark(name):
+        return ('\n#eval show IO Unit from do IO.println '
+                f's!"Delegist timing {name} {{← IO.monoMsNow}}"\n')
+
+    for anchor, name in (("\nset_option veil.smt.trust", "behavior_entered"),
+                         ("\n#gen_spec", "behavior_spec_start")):
+        if source.count(anchor) != 1:
+            raise SystemExit(f"Expected one profiling anchor: {anchor}")
+        source = source.replace(anchor, mark(name) + anchor, 1)
+    source += """
+open Lean in
+run_cmd do
+  let results ← Veil.Verifier.waitFilteredSync Veil.VCMetadata.isTrace
+  let report := results.vcs.map fun vc => (vc.name, vc.timing.successfulDischargerTime)
+  IO.println s!"Delegist timing behavior_traces_done {← IO.monoMsNow}"
+  IO.println s!"Delegist trace times {(toJson report).compress}"
+
+end Execution
+"""
+    relative = str(path.relative_to(ROOT))
+    build = json.loads(setup.read_text())
+    if build.get("name") != "Delegist.Lifecycle" or not build.get("plugins"):
+        raise SystemExit("Unexpected Lifecycle setup")
+    build["name"] = "_unknown"
+    build.pop("package", None)
+    external_setup = path.with_suffix(".setup.json")
+    external_setup.write_text(json.dumps(build))
+    commands = (
+        ("lake", ("lake", "lean", relative)),
+        ("prepared", ("lake", "env", "lean", f"--setup={external_setup}", relative)),
+        ("two_workers", ("lake", "lean", relative, "--", "--threads=2")),
+        ("solver_default", ("lake", "lean", relative)),
+    )
+    elapsed = 0.0
+    trace_names = None
+    for label, command in commands:
+        trial = source
+        if label == "solver_default":
+            trial = trial.replace("\nsat trace [initialState]", "\nset_option veil.smt.finiteModelFind false\n\nsat trace [initialState]", 1)
+        path.write_text(trial)
+        start = monotonic()
+        output, wall = run(*command)
+        if model_evidence(output) != expected:
+            raise SystemExit("Behavior variant changed finite model or witness coverage")
+        count = re.findall(r"Delegist trace times (\[.*\])$", output, re.MULTILINE)
+        if len(count) != 1:
+            raise SystemExit("Missing symbolic witness timing")
+        traces = dict(json.loads(count[0]))
+        names = sorted(traces)
+        if len(names) != expected[1] or any(t is None for t in traces.values()):
+            raise SystemExit("Symbolic witness did not complete with a success timing")
+        if trace_names is not None and names != trace_names:
+            raise SystemExit("Symbolic witness names changed")
+        trace_names = names
+        times = dict(re.findall(r"Delegist timing (\w+) (\d+)", output))
+        points = ("behavior_entered", "behavior_spec_start", "model_start", "model_end",
+                  "induction_start", "behavior_traces_done")
+        stamps = [int(times[point]) for point in points]
+        if stamps != sorted(stamps):
+            raise SystemExit("Unordered behavior timing markers")
+        stage_names = ("elaborate_model", "generate_veil_spec", "finite_model_check",
+                       "queue_witnesses", "await_witnesses")
+        phases = {name: (b - a) / 1000 for name, a, b in zip(stage_names, stamps, stamps[1:])}
+        print(json.dumps({"behavior_variant": label, "wall_seconds": round(wall, 3),
+                          "outside_markers_seconds": round(wall - sum(phases.values()), 3),
+                          "phases_seconds": phases, "witness_milliseconds": traces}), flush=True)
+        elapsed += monotonic() - start
+    return elapsed
+
+
 def compare_lifecycle_replay(lifecycle, locked, output, states, witnesses, proof_count,
                              full_mutations, jobs, full_wall):
     # This experiment reuses only artifacts freshly built in this invocation.
@@ -178,6 +249,9 @@ run_cmd do
                                                   str(behavior.relative_to(ROOT)))
         if model_evidence(behavior_output) != (states, witnesses):
             raise SystemExit("Finite model or witness coverage differs after kernel replay")
+        profiling = profile_lifecycle_behavior(
+            trial / "ProfileBehavior.lean", source.split(boundary, 1)[0], (states, witnesses),
+            ROOT / ".lake/build/ir/Delegist/Lifecycle.setup.json")
 
     _, contract = measured("replay_contract", "lake", "lean", "Delegist/Contract.lean")
     _, imports = measured("replay_project_imports", "lake", "lean", "Delegist.lean")
@@ -197,7 +271,7 @@ run_cmd do
     print(json.dumps({
         "comparison": "fresh_project_proof_build_vs_same_runner_kernel_replay",
         "full_project_path_seconds": round(full_wall, 3),
-        "replay_project_path_seconds": round(monotonic() - start, 3),
+        "replay_project_path_seconds": round(monotonic() - start - profiling, 3),
         "lifecycle_artifact_bytes": sum(path.stat().st_size for path in artifacts),
         "kernel_replay_seconds": round(kernel, 3),
         "audit_seconds": round(audit_time, 3),
