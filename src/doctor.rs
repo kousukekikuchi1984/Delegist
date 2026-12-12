@@ -6,7 +6,7 @@ use std::{env, path::Path, process::ExitCode};
 const AGENTS: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::OpenCode];
 
 impl Agent {
-    const fn pinned_version(self) -> &'static str {
+    pub(crate) const fn pinned_version(self) -> &'static str {
         match self {
             Self::Codex => "2.13.0",
             Self::Claude => "0.116.0",
