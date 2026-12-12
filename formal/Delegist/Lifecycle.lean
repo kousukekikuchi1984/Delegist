@@ -408,20 +408,27 @@ open Lean in
 run_cmd do
   logInfo m!"Delegist timing audit_start {← IO.monoMsNow}"
   let manager ← Veil.Verifier.readVCManager
+  let compare := (← IO.getEnv "DELEGIST_REPLAY_COMPARISON") == some "1"
   let mut checked : Nat := 0
+  let mut inventory := #[]
   for vc in manager.nodes.valuesArray do
     let .induction metadata := vc.metadata | continue
     unless metadata.kind == .primary do continue
     let name := `Execution ++ vc.name
     unless (← getEnv).contains name do
       throwError "Missing induction proof {name}"
-    for dependency in ← collectAxioms name do
+    let dependencies ← collectAxioms name
+    for dependency in dependencies do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains dependency do
         throwError "Unexpected proof dependency {dependency} in {name}"
+    if compare then
+      inventory := inventory.push (name, dependencies)
     checked := checked + 1
   unless checked > 0 do
     throwError "No induction obligations were generated"
   logInfo m!"Audited {checked} Lean induction proofs"
+  if compare then
+    logInfo m!"Delegist replay inventory {(toJson inventory).compress}"
   logInfo m!"Delegist timing audit_end {← IO.monoMsNow}"
 
 end Execution

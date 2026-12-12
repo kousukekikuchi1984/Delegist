@@ -1,6 +1,7 @@
 """Run proof checks and require positive and negative finite-model results."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -57,42 +58,7 @@ def proof_timings(output: str) -> dict[str, float]:
     return {stage: (b - a) / 1000 for stage, a, b in zip(stages, stamps, stamps[1:])}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mutation-jobs", type=int, choices=(1, 2, 3), default=1)
-    args = parser.parse_args()
-    start = monotonic()
-    python_start = process_time()
-    lockfile = ROOT / "lake-manifest.json"
-    locked = lockfile.read_bytes()
-    lifecycle = ROOT / "Delegist" / "Lifecycle.lean"
-    for source in [*ROOT.glob("*.lean"), *lifecycle.parent.glob("*.lean")]:
-        if re.search(r"\b(sorry|admit|axiom|native_decide)\b", source.read_text()):
-            raise SystemExit(f"Proof bypass marker in {source.name}")
-
-    check_dependency_sources(locked, require_all=False)
-    _, retrieve = measured("lake_dependency_retrieval_and_config", "lake", "env", "true")
-    if lockfile.read_bytes() != locked:
-        raise SystemExit("Lake modified the locked dependency manifest")
-    check_dependency_sources(locked, require_all=True)
-    # cvc5's package target runs its native preparation before the Veil import build.
-    _, cvc5 = measured("cvc5_dependency_build", "lake", "build", "@cvc5")
-    _, dependencies = measured("veil_dependency_build", "lake", "build", "+Veil")
-    output, project = measured("project_build", "lake", "build")
-    if lockfile.read_bytes() != locked:
-        raise SystemExit("Lake modified the locked dependency manifest")
-
-    vector_output, vectors = measured("shared_vectors", "lake", "env", "lean", "--run", "Vectors.lean")
-    print(vector_output.strip())
-    replay = 0.0
-    if "Audited " not in output:
-        output, replay = run("lake", "lean", str(lifecycle.relative_to(ROOT)))
-    result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
-    witnesses = output.count("Satisfying trace found")
-    proofs = re.search(r"Audited ([1-9][0-9]*) Lean induction proofs", output)
-    if result is None or proofs is None or witnesses != 12:
-        raise SystemExit(output[-12000:])
-
+def verify_mutations(lifecycle: Path, jobs: int):
     # Check that plausible faults produce the expected safety violations.
     original = lifecycle.read_text().split("sat trace [initialState]", 1)[0] + "end Execution\n"
     mutations = (
@@ -119,13 +85,179 @@ def main() -> None:
 
     mutation_start = monotonic()
     with tempfile.TemporaryDirectory(dir=ROOT / ".lake") as directory:
-        with ThreadPoolExecutor(max_workers=args.mutation_jobs) as pool:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
             rejected = list(pool.map(verify_mutant, mutations))
     mutation_wall = monotonic() - mutation_start
     for name, violation, _ in rejected:
         print(f"{name}: {violation}")
 
+    return rejected, mutation_wall
+
+
+def model_evidence(output: str) -> tuple[int, int]:
+    result = re.search(r"No violation \(explored ([1-9][0-9]*) states\)", output)
+    witnesses = output.count("Satisfying trace found")
+    if result is None or witnesses != 12:
+        raise SystemExit(output[-12000:])
+    return int(result[1]), witnesses
+
+
+def proof_inventory(output: str) -> dict[str, list[str]]:
+    lines = re.findall(r"Delegist replay inventory (\[.*\])$", output, re.MULTILINE)
+    if len(lines) != 1:
+        raise SystemExit("Expected one proof inventory")
+    return normalize_inventory(json.loads(lines[0]))
+
+
+def normalize_inventory(records) -> dict[str, list[str]]:
+    proofs = {name: sorted(dependencies) for name, dependencies in records}
+    if not proofs or len(proofs) != len(records):
+        raise SystemExit("Empty or duplicate induction proof inventory")
+    return proofs
+
+
+def compare_lifecycle_replay(lifecycle, locked, output, states, witnesses, proof_count,
+                             full_mutations, jobs, full_wall):
+    # This experiment reuses only artifacts freshly built in this invocation.
+    # Never accept an external project artifact or reuse a cached success verdict.
+    start = monotonic()
+    original = lifecycle.read_bytes()
+    library = ROOT / ".lake" / "build" / "lib" / "lean" / "Delegist"
+    artifacts = [library / f"Lifecycle.olean{suffix}" for suffix in ("", ".server", ".private")]
+    if not all(path.is_file() for path in artifacts):
+        raise SystemExit("Missing Lifecycle module artifacts, including private declarations")
+    fingerprints = [sha256(path.read_bytes()).digest() for path in artifacts]
+    expected = proof_inventory(output)
+    if len(expected) != proof_count:
+        raise SystemExit("Induction proof inventory differs from the full audit count")
+
+    check_dependency_sources(locked, require_all=True)
+    replay_output, kernel = measured("lifecycle_kernel_replay", "lake", "env", "leanchecker",
+                                     "--verbose", "Delegist.Lifecycle")
+    if "replaying Delegist.Lifecycle" not in replay_output.splitlines():
+        raise SystemExit("Lean kernel replay did not report the Lifecycle module")
+
+    # Verify the imported private declarations and their axioms against the full
+    # audit. The finite model, witnesses, and negative controls run independently.
+    with tempfile.TemporaryDirectory(dir=ROOT / ".lake") as directory:
+        trial = Path(directory)
+        audit = trial / "ReplayAudit.lean"
+        inventory_file = trial / "replay-inventory.json"
+        inventory_path = json.dumps(str(inventory_file.relative_to(ROOT)))
+        names = json.dumps(json.dumps(list(expected)))
+        audit.write_text(f"""module
+import all Delegist.Lifecycle
+
+open Lean in
+run_cmd do
+  let .ok names := (Json.parse {names}).bind (fromJson? (α := Array Name))
+    | throwError "Invalid replay proof inventory"
+  let mut inventory := #[]
+  for name in names do
+    unless (← getEnv).contains name do
+      throwError "Missing replay induction proof {{name}}"
+    let dependencies ← collectAxioms name
+    inventory := inventory.push (name, dependencies)
+  IO.FS.writeFile {inventory_path} (toJson inventory).compress
+""")
+        _, audit_time = measured("lifecycle_replay_audit", "lake", "env", "lean",
+                                 str(audit.relative_to(ROOT)))
+        if not inventory_file.is_file():
+            raise SystemExit("Kernel replay audit did not produce a proof inventory")
+        if normalize_inventory(json.loads(inventory_file.read_text())) != expected:
+            raise SystemExit("Proof names or axiom dependencies differ after kernel replay")
+
+        boundary = "\n#check_invariants\n"
+        source = original.decode()
+        if source.count(boundary) != 1:
+            raise SystemExit("Expected one boundary before induction proof generation")
+        behavior = trial / "ReplayBehavior.lean"
+        behavior.write_text(source.split(boundary, 1)[0] + "\nend Execution\n")
+        # Lake loads the cvc5 native plugin needed by the symbolic witnesses.
+        behavior_output, behavior_time = measured("lifecycle_replay_behavior", "lake", "lean",
+                                                  str(behavior.relative_to(ROOT)))
+        if model_evidence(behavior_output) != (states, witnesses):
+            raise SystemExit("Finite model or witness coverage differs after kernel replay")
+
+    _, contract = measured("replay_contract", "lake", "lean", "Delegist/Contract.lean")
+    _, imports = measured("replay_project_imports", "lake", "lean", "Delegist.lean")
+    vector_output, vectors = measured("replay_shared_vectors", "lake", "env", "lean",
+                                      "--run", "Vectors.lean")
+    print(vector_output.strip())
+    mutations, mutation_wall = verify_mutations(lifecycle, jobs)
+    if [(name, violation) for name, violation, _ in mutations] != [
+        (name, violation) for name, violation, _ in full_mutations
+    ]:
+        raise SystemExit("Mutation evidence differs after kernel replay")
+    if lifecycle.read_bytes() != original or (ROOT / "lake-manifest.json").read_bytes() != locked:
+        raise SystemExit("Formal inputs changed during kernel replay")
+    if [sha256(path.read_bytes()).digest() for path in artifacts] != fingerprints:
+        raise SystemExit("Lifecycle artifacts changed during kernel replay")
+
+    print(json.dumps({
+        "comparison": "fresh_project_proof_build_vs_same_runner_kernel_replay",
+        "full_project_path_seconds": round(full_wall, 3),
+        "replay_project_path_seconds": round(monotonic() - start, 3),
+        "lifecycle_artifact_bytes": sum(path.stat().st_size for path in artifacts),
+        "kernel_replay_seconds": round(kernel, 3),
+        "audit_seconds": round(audit_time, 3),
+        "model_and_witnesses_seconds": round(behavior_time, 3),
+        "contract_seconds": round(contract, 3),
+        "project_imports_seconds": round(imports, 3),
+        "shared_vectors_seconds": round(vectors, 3),
+        "mutation_batch_seconds": round(mutation_wall, 3),
+        "verified_proof_names_and_axioms": len(expected),
+        "reachable_states": states,
+        "reachable_witnesses": witnesses,
+        "rejected_mutations": [name for name, _, _ in mutations],
+    }), flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mutation-jobs", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--compare-lifecycle-replay", action="store_true")
+    args = parser.parse_args()
+    if args.compare_lifecycle_replay:
+        if (ROOT / ".lake" / "build").exists():
+            raise SystemExit("Move the project build directory aside before comparing fresh proof generation")
+        os.environ["DELEGIST_REPLAY_COMPARISON"] = "1"
+    start = monotonic()
+    python_start = process_time()
+    lockfile = ROOT / "lake-manifest.json"
+    locked = lockfile.read_bytes()
+    lifecycle = ROOT / "Delegist" / "Lifecycle.lean"
+    for source in [*ROOT.glob("*.lean"), *lifecycle.parent.glob("*.lean")]:
+        if re.search(r"\b(sorry|admit|axiom|native_decide)\b", source.read_text()):
+            raise SystemExit(f"Proof bypass marker in {source.name}")
+
+    check_dependency_sources(locked, require_all=False)
+    _, retrieve = measured("lake_dependency_retrieval_and_config", "lake", "env", "true")
+    if lockfile.read_bytes() != locked:
+        raise SystemExit("Lake modified the locked dependency manifest")
+    check_dependency_sources(locked, require_all=True)
+    # cvc5's package target runs its native preparation before the Veil import build.
+    _, cvc5 = measured("cvc5_dependency_build", "lake", "build", "@cvc5")
+    _, dependencies = measured("veil_dependency_build", "lake", "build", "+Veil")
+    project_start = monotonic()
+    output, project = measured("project_build", "lake", "build")
+    if lockfile.read_bytes() != locked:
+        raise SystemExit("Lake modified the locked dependency manifest")
+
+    vector_output, vectors = measured("shared_vectors", "lake", "env", "lean", "--run", "Vectors.lean")
+    print(vector_output.strip())
+    replay = 0.0
+    if "Audited " not in output:
+        output, replay = run("lake", "lean", str(lifecycle.relative_to(ROOT)))
+    states, witnesses = model_evidence(output)
+    proofs = re.search(r"Audited ([1-9][0-9]*) Lean induction proofs", output)
+    if proofs is None:
+        raise SystemExit(output[-12000:])
+
+    rejected, mutation_wall = verify_mutations(lifecycle, args.mutation_jobs)
+
     elapsed = monotonic() - start
+    project_path_wall = monotonic() - project_start
     if lockfile.read_bytes() != locked:
         raise SystemExit("Lake modified the locked dependency manifest")
     lean_stages = proof_timings(output)
@@ -145,7 +277,7 @@ def main() -> None:
         ),
     }
     print(json.dumps({
-        "reachable_states": int(result[1]),
+        "reachable_states": states,
         "reachable_witnesses": witnesses,
         "induction_proofs": int(proofs[1]),
         "rejected_mutations": [name for name, _, _ in rejected],
@@ -154,6 +286,10 @@ def main() -> None:
         "mutation_seconds": {name: round(value, 3) for name, _, value in rejected},
         "mutation_jobs": args.mutation_jobs,
     }))
+
+    if args.compare_lifecycle_replay:
+        compare_lifecycle_replay(lifecycle, locked, output, states, witnesses,
+                                 int(proofs[1]), rejected, args.mutation_jobs, project_path_wall)
 
 
 if __name__ == "__main__":
