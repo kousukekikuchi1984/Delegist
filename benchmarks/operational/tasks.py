@@ -129,7 +129,7 @@ def prepare(task, trial):
     git("init", "--quiet", "--object-format=sha256", "--initial-branch=main")
     git("add", "--", *files)
     git("commit", "--quiet", "--message", "Freeze experimental fixture")
-    prompt_bytes = (prompt + "\n").encode()
+    prompt_bytes = prompt.encode()
     manifest = {"schema_version": 1, "task": task, "test_author": AUTHOR,
                 "commit": git("rev-parse", "HEAD"),
                 "allowed_changes": [allowed] if allowed else [],
@@ -211,8 +211,8 @@ def verify(trial, answer):
             or manifest["allowed_changes"] != ([allowed] if allowed else [])
             or manifest["verifier_sha256"] != digest(Path(__file__).read_bytes())
             or manifest["fixture_sha256"] != digest(encoded(files))
-            or manifest["prompt_sha256"] != digest((prompt + "\n").encode())
-            or small_regular(host / "prompt.txt", 4096) != (prompt + "\n").encode()):
+            or manifest["prompt_sha256"] != digest(prompt.encode())
+            or small_regular(host / "prompt.txt", 4096) != prompt.encode()):
         raise ValueError("fixture, verifier or prompt differs from frozen manifest")
     if {p.name for p in work.iterdir() if p.name != ".git"} != set(files):
         return False

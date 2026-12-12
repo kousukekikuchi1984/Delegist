@@ -53,7 +53,10 @@ else:
 request = json.loads(next(sys.stdin))
 assert request["method"] == "session/prompt"
 assert request["params"]["sessionId"] == "fixture"
-case = request["params"]["prompt"][0]["text"].removesuffix("\n")
+case = request["params"]["prompt"][0]["text"]
+if case == "matched-probe":
+    (work / "delivered-prompt").write_bytes(case.encode())
+    case = "short"
 if acpx_fixture:
     (work / "baseline-prompt-observed").write_text("1\n")
     if case == "baseline-denial":

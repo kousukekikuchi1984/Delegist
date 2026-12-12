@@ -74,7 +74,7 @@ def run_native(case, binary, work, home, tools, env):
         copyfile(ROOT / "tests/fixtures/scenarios.py", peer_root / "scenarios.py")
         if case == "unsupported-version":
             peer.write_text(peer.read_text().replace('print("2.13.0")', 'print("0.0.0")'))
-        launcher(tools / "codex-acp", [sys.executable, peer])
+        launcher(tools / "codex-acp", [sys.executable, "-B", peer])
     prompt = work.parent / "prompt.txt"
     prompt.write_text(f"ops:{case}")
     command = [binary, "run", "--agent", "codex", "--task", case, "--cwd", work,
@@ -97,7 +97,7 @@ def run_native(case, binary, work, home, tools, env):
                     f"{case}: unexpected receipt {receipt}")
             prompts = (work / "prompt-observed").read_bytes() if (work / "prompt-observed").exists() else b""
             expected = b"\n" if case not in ("missing-adapter", "unsupported-version") else b""
-            require(prompts == expected, f"{case}: wrong observed prompt count")
+            require(prompts == expected, f"{case}: wrong observed prompt count ({receipt!r})")
             reports = artifact_root(home)
             if case == "report-persistence":
                 require((work / "terminal-sent").is_file() and receipt["exit_code"] == 0

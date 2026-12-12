@@ -4,7 +4,7 @@ These development fixtures target the [Delegist v0.1.0-alpha.2 contract](../../d
 
 ## Credential-free executor drill
 
-Use Git with SHA-256 support and Python 3.11 or newer on Linux or macOS. From the fixture checkout, set these absolute paths to preinstalled executables. Obtain Delegist from the exact alpha.2 tag or a trusted build of its commit `48c74a6bd429a11bdeb02026fb3a1377121e052881228e2fa9ac874c296a3199`. Verify any distributed artifact against its trusted SHA-256 before running it. Use acpx 0.23.0 and a pinned compatible Node version for arm B. The local CLI probe used Node 25.9.0.
+Use Git with SHA-256 support and Python 3.10 or newer on Linux or macOS. Set `TMPDIR` to a disposable location that permits the synthetic launchers to execute. From the fixture checkout, set these absolute paths to preinstalled executables. Obtain Delegist from the exact alpha.2 tag or a trusted build of its commit `48c74a6bd429a11bdeb02026fb3a1377121e052881228e2fa9ac874c296a3199`. Verify any distributed artifact against its trusted SHA-256 before running it. Use acpx 0.23.0 and a pinned compatible Node version for arm B. The local CLI probe used Node 25.9.0. It checks the text actually delivered to each mock ACP peer. The task card prompt files omit trailing whitespace so both clients pass the same text.
 
 Give the following commands to the **actual GrokBot executor tool** in a fresh session, using an isolated scratch area and setting `DELEGIST`, `ACPX` and `NODE`. Run from the fixture checkout using its trusted absolute path. No login, provider inference, install command or real agent dispatch is part of this drill.
 

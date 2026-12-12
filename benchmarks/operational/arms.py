@@ -72,14 +72,12 @@ def self_test(delegist, acpx, node):
             peer_root.mkdir()
             copyfile(ROOT / "tests/fixtures/mock-acp", peer_root / adapter_name)
             copyfile(ROOT / "tests/fixtures/scenarios.py", peer_root / "scenarios.py")
-            launcher(peer_root / "peer", [sys.executable, peer_root / adapter_name])
+            launcher(peer_root / "peer", [sys.executable, "-B", peer_root / adapter_name])
         native = tools / "native"
         native.mkdir()
         launcher(native / "codex-acp", [tools / "codex-acp/peer"])
         prompt = base / "prompt.txt"
-        prompt.write_text("short\n")
-        # Delegist's prompt file preserves the newline. The native synthetic
-        # workload reads the same bytes as the baseline in this probe.
+        prompt.write_bytes(b"matched-probe")
         for group in ("B", "C"):
             home, work = base / f"home-{group}", base / f"work-{group}"
             home.mkdir(mode=0o700)
@@ -101,7 +99,7 @@ def self_test(delegist, acpx, node):
                         "native alpha.2 did not produce a completed receipt")
             if group == "B":
                 denial_prompt = base / "denial.txt"
-                denial_prompt.write_text("baseline-denial\n")
+                denial_prompt.write_bytes(b"baseline-denial")
                 denied = command(group, acpx, delegist, adapter, work, denial_prompt, "denial-probe")
                 denied_rc, denied_stdout, denied_stderr = run_bounded(denied, env)
                 require(denied_rc == 5 and not denied_stdout.strip() and b"PERMISSION_DENIED" in denied_stderr
@@ -110,6 +108,8 @@ def self_test(delegist, acpx, node):
                         f"quiet acpx did not fail closed: {denied_rc}, "
                         f"{denied_stdout[:120]!r}, {denied_stderr[:180]!r}, "
                         f"markers={sorted(p.name for p in work.iterdir())}")
+            require((work / "delivered-prompt").read_bytes() == prompt.read_bytes(),
+                    f"{group}: client changed the prompt bytes")
             print(json.dumps({"group": group, "mode": "credential-free-mock-acp",
                               "versions": versions, "prompt_sha256": digest(prompt.read_bytes()),
                               "status": "passed", "acpx_mock_denial_checked": group == "B",
