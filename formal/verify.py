@@ -173,7 +173,8 @@ run_cmd do
             raise SystemExit("Expected one boundary before induction proof generation")
         behavior = trial / "ReplayBehavior.lean"
         behavior.write_text(source.split(boundary, 1)[0] + "\nend Execution\n")
-        behavior_output, behavior_time = measured("lifecycle_replay_behavior", "lake", "env", "lean",
+        # Lake loads the cvc5 native plugin needed by the symbolic witnesses.
+        behavior_output, behavior_time = measured("lifecycle_replay_behavior", "lake", "lean",
                                                   str(behavior.relative_to(ROOT)))
         if model_evidence(behavior_output) != (states, witnesses):
             raise SystemExit("Finite model or witness coverage differs after kernel replay")
