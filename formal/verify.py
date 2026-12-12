@@ -137,25 +137,17 @@ run_cmd do
 end Execution
 """
     relative = str(path.relative_to(ROOT))
-    build = json.loads(setup.read_text())
-    if build.get("name") != "Delegist.Lifecycle" or not build.get("plugins"):
-        raise SystemExit("Unexpected Lifecycle setup")
-    build["name"] = "_unknown"
-    build.pop("package", None)
-    external_setup = path.with_suffix(".setup.json")
-    external_setup.write_text(json.dumps(build))
-    commands = (
-        ("lake", ("lake", "lean", relative)),
-        ("prepared", ("lake", "env", "lean", f"--setup={external_setup}", relative)),
-        ("two_workers", ("lake", "lean", relative, "--", "--threads=2")),
-        ("solver_default", ("lake", "lean", relative)),
-    )
+    commands = ("baseline_first", "witnesses_first", "baseline_last")
+    command = ("lake", "lean", relative)
     elapsed = 0.0
     trace_names = None
-    for label, command in commands:
+    for label in commands:
         trial = source
-        if label == "solver_default":
-            trial = trial.replace("\nsat trace [initialState]", "\nset_option veil.smt.finiteModelFind false\n\nsat trace [initialState]", 1)
+        if label == "witnesses_first":
+            first_witness = trial.index("sat trace [initialState]")
+            model = trial.index('#eval show IO Unit from do IO.println s!"Delegist timing model_start')
+            last_witness = trial.index('#eval show IO Unit from do IO.println s!"Delegist timing induction_start')
+            trial = trial[:model] + trial[first_witness:last_witness] + trial[model:first_witness] + trial[last_witness:]
         path.write_text(trial)
         start = monotonic()
         output, wall = run(*command)
