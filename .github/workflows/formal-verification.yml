@@ -9,6 +9,10 @@ on:
         description: Measure cold and warm dependency builds in the same job
         type: boolean
         default: false
+      compare_replay:
+        description: Compare full Lifecycle proof generation with kernel replay on this runner
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -69,9 +73,16 @@ jobs:
           key: formal-lake-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json', 'formal/lakefile.toml', '.github/workflows/formal-verification.yml') }}
       - name: Check proofs and execution model
         if: steps.scope.outputs.full == 'true'
-        run: python3 formal/verify.py --mutation-jobs 3
+        env:
+          COMPARE_REPLAY: ${{ inputs.compare_replay }}
+        run: |
+          args=(--mutation-jobs 3)
+          if test "$COMPARE_REPLAY" = true; then
+            args+=(--compare-lifecycle-replay)
+          fi
+          python3 formal/verify.py "${args[@]}"
       - name: Profile warm dependencies with fresh project proofs
-        if: steps.scope.outputs.full == 'true' && inputs.benchmark
+        if: steps.scope.outputs.full == 'true' && inputs.benchmark && !inputs.compare_replay
         run: |
           mv formal/.lake/build "$RUNNER_TEMP/formal-cold-project-build"
           python3 formal/verify.py --mutation-jobs 3
