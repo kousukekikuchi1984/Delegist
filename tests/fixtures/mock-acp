@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scenarios import EXPECTED, native_prompt_stdout, native_setup, upstream_stderr
+from scenarios import EXPECTED, event, frames, lines, native_prompt_stdout, native_setup, upstream_stderr
 
-assert Path(sys.argv[0]).name == "codex-acp"
+acpx_fixture = Path(sys.argv[0]).name == "acpx-fixture-peer"
+assert acpx_fixture or Path(sys.argv[0]).name == "codex-acp"
 if sys.argv[1:] == ["--version"]:
     print("2.13.0")
     raise SystemExit
@@ -24,21 +27,111 @@ def emit(line):
 
 init, session = native_setup()
 request = json.loads(next(sys.stdin))
-assert request["method"] == "initialize" and request["id"] == 0
-assert request["params"]["clientCapabilities"] == {
-    "terminal": False,
-    "fs": {"readTextFile": False, "writeTextFile": False},
-}
-emit(init)
+assert request["method"] == "initialize"
+assert request["params"]["protocolVersion"] == 1
+capabilities = request["params"].get("clientCapabilities", {})
+if acpx_fixture:
+    assert not capabilities.get("terminal")
+    assert not any(capabilities.get("fs", {}).values())
+    emit(lines([event(id=request["id"], result={"protocolVersion": 1})]).encode())
+else:
+    assert request["id"] == 0
+    assert capabilities == {
+        "terminal": False,
+        "fs": {"readTextFile": False, "writeTextFile": False},
+    }
+    emit(init)
 request = json.loads(next(sys.stdin))
-assert request["method"] == "session/new" and request["id"] == 1
+assert request["method"] == "session/new"
 assert request["params"]["mcpServers"] == []
 work = Path(request["params"]["cwd"])
-emit(session)
+if acpx_fixture:
+    emit(lines([event(id=request["id"], result={"sessionId": "fixture"})]).encode())
+else:
+    assert request["id"] == 1
+    emit(session)
 request = json.loads(next(sys.stdin))
-assert request["method"] == "session/prompt" and request["id"] == 2
+assert request["method"] == "session/prompt"
 assert request["params"]["sessionId"] == "fixture"
-case = request["params"]["prompt"][0]["text"]
+case = request["params"]["prompt"][0]["text"].removesuffix("\n")
+if acpx_fixture:
+    (work / "baseline-prompt-observed").write_text("1\n")
+    if case == "baseline-denial":
+        (work / "baseline-permission-requested").touch()
+        emit(lines([event(id=900, method="session/request_permission", params={
+            "sessionId": "fixture", "toolCall": {"toolCallId": "fixture", "title": "Synthetic edit"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+        })]).encode())
+        # A fail-closed host may reply with cancellation or close the pipe.
+        for text in sys.stdin:
+            reply = json.loads(text)
+            if reply.get("id") == 900:
+                if reply.get("result", {}).get("outcome", {}).get("outcome") == "selected":
+                    (work / "baseline-permission-granted").touch()
+                    emit(lines([event(id=request["id"], result={"stopReason": "end_turn"})]).encode())
+                    sys.exit(0)
+                break
+            if reply.get("method") == "session/cancel":
+                break
+        emit(lines([event(id=request["id"], result={"stopReason": "cancelled"})]).encode())
+        sys.exit(0)
+    assert case == "short"
+    for frame in frames("short"):
+        if "result" in frame:
+            frame["id"] = request["id"]
+        if "method" in frame and frame["method"] == "session/prompt":
+            continue
+        emit(lines([frame]).encode())
+    sys.exit(0)
+assert request["id"] == 2
+if case.startswith("ops:"):
+    with (work / "prompt-observed").open("ab") as log:
+        log.write(b"\n")
+    operation = case.removeprefix("ops:")
+    if operation == "permission-denial":
+        emit(lines([event(id=9, method="session/request_permission", params={
+            "sessionId": "fixture",
+            "toolCall": {"toolCallId": "fixture"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+        })]).encode())
+        decision = json.loads(next(sys.stdin))
+        assert decision == {"jsonrpc": "2.0", "id": 9,
+                            "result": {"outcome": {"outcome": "cancelled"}}}
+        assert json.loads(next(sys.stdin))["method"] == "session/cancel"
+        (work / "denial-observed").touch()
+        emit(lines([event(id=2, result={"stopReason": "cancelled"})]).encode())
+        sys.exit(5)
+    if operation == "containment":
+        # The child inherits the host-owned process group and holds a lease.
+        # Give it a hard lifetime even if the harness itself is interrupted.
+        subprocess.Popen([sys.executable, "-c", """
+import fcntl
+from pathlib import Path
+from time import sleep
+with open("child-lease", "w") as lease:
+    fcntl.flock(lease, fcntl.LOCK_EX)
+    Path("child-ready").touch()
+    sleep(10)
+"""], cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 3
+        while not (work / "child-ready").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGTERM)
+    if operation == "interruption-after-write":
+        (work / "fixture-side-effect").write_text("synthetic change\n")
+        emit(native_prompt_stdout("interrupted"))
+        sys.exit(0)
+    if operation == "post-launch-failure":
+        emit(native_prompt_stdout("failed"))
+        sys.exit(1)
+    assert operation in ("completion", "rejected-acceptance", "report-persistence")
+    if operation == "completion":
+        (work / "accepted").touch()
+    emit(native_prompt_stdout("short"))
+    (work / "terminal-sent").touch()
+    sys.exit(0)
 if case == "timeout_after_write":
     (work / "fixture-side-effect").write_text(
         "Agent work may already have changed the workspace.\n"
