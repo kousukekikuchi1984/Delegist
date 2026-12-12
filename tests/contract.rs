@@ -557,3 +557,254 @@ fn interrupted_parent_can_leave_a_live_descendant() {
     }
     panic!("the descendant did not observe the release marker");
 }
+
+fn usage_report(
+    agent: &str,
+    launcher: &str,
+    version: &str,
+    response: Value,
+    before_response: &[Value],
+    exit: i32,
+) -> (i32, Value, Value, usize) {
+    let host = Host::new();
+    let mut body = String::from("handshake\n");
+    for frame in before_response.iter().cloned().chain([serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "result": response,
+    })]) {
+        body.push_str(&format!(
+            "printf '%s\\n' '{}'\n",
+            frame.to_string().replace('\'', "'\"'\"'")
+        ));
+    }
+    body.push_str(&format!("exit {exit}\n"));
+    host.adapter(launcher, version, &body);
+    let mut args = host.args();
+    args[2] = agent;
+    let (code, receipt) = host.call(&args, "request");
+    assert!(receipt.get("worker_usage").is_none());
+    let bytes = fs::read(host.report_root().join(receipt["report"].as_str().unwrap())).unwrap();
+    assert!(bytes.len() <= 8192);
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let report = serde_json::from_slice(&bytes).unwrap();
+    (code, receipt, report, bytes.len())
+}
+
+fn codex_usage(result: Value, updates: &[Value], exit: i32) -> (i32, Value, Value, usize) {
+    usage_report("codex", "codex-acp", "2.13.0", result, updates, exit)
+}
+
+#[test]
+fn root_turn_accounting_does_not_sum_context_updates_or_attribute_the_model_hint() {
+    use serde_json::json;
+    let usage = json!({"inputTokens": 20, "cachedReadTokens": 80, "cachedWriteTokens": 5,
+                      "outputTokens": 30, "thoughtTokens": 7, "totalTokens": 135});
+    let update = |kind, session, evidence: Value| {
+        json!({
+            "jsonrpc":"2.0", "method":"session/update",
+            "params":{"sessionId":session,"update":{"sessionUpdate":kind, "used":1200,
+                     "size":100000, "cumulativeUsage":evidence, "usage":evidence}}
+        })
+    };
+    let snapshot = update("usage_update", "fixture", usage.clone());
+    let (code, receipt, report, _) = codex_usage(
+        json!({
+            "stopReason":"end_turn", "usage":usage,
+            "_meta":{
+                "quota":{"token_count":usage,
+                         "model_usage":[{"model":"gpt-6.2-sol","token_count":usage}]},
+                "codex":{"turnDiff":"DO_NOT_ARCHIVE"}
+            }
+        }),
+        &[
+            snapshot.clone(),
+            snapshot,
+            update("token_usage", "fixture", json!({"totalTokens":999})),
+            update("usage_update", "other-session", json!({"totalTokens":777})),
+        ],
+        0,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(receipt["status"], "completed");
+    let worker = &report["worker_usage"];
+    assert_eq!(worker["model_hint"]["model"], "gpt-6.2-sol");
+    assert!(worker["model_usage"].is_null());
+    assert!(worker["provider"].is_null());
+    assert!(worker["requested_model"].is_null());
+    assert_eq!(worker["prompt_usage"]["scope"], "root_thread_turn");
+    assert_eq!(
+        worker["prompt_usage"]["counts"],
+        json!({
+            "input_tokens":20, "cached_input_tokens":80, "cache_write_tokens":5,
+            "output_tokens":30, "reasoning_tokens":7, "total_tokens":135
+        })
+    );
+    assert!(!report.to_string().contains("DO_NOT_ARCHIVE"));
+
+    let (_, _, update_only, _) = codex_usage(
+        json!({"stopReason": "end_turn"}),
+        &[update("token_usage", "fixture", usage)],
+        0,
+    );
+    assert_eq!(update_only["worker_usage"]["completeness"], "unavailable");
+}
+
+#[test]
+fn claude_model_accounting_and_opencode_message_accounting_keep_their_distinct_scopes() {
+    use serde_json::json;
+    let claude = |input, cached, output, total| {
+        json!({
+            "inputTokens": input, "cachedInputTokens": cached, "cachedWriteTokens": 0,
+            "outputTokens": output, "reasoningOutputTokens": 0, "totalTokens": total
+        })
+    };
+    let (_, _, report, _) = usage_report(
+        "claude",
+        "claude-agent-acp",
+        "0.116.0",
+        json!({
+            "stopReason":"end_turn",
+            "usage":{"inputTokens":10, "cachedReadTokens":30, "cachedWriteTokens":0,
+                     "outputTokens":20, "totalTokens":60},
+            "_meta":{"quota":{"token_count":claude(10,30,20,60),"model_usage":[
+                {"model":"claude-sonnet-4-6","token_count":claude(10,30,20,60)},
+                {"model":"claude-haiku-4-5","token_count":claude(12,3,5,20)}
+            ]}}
+        }),
+        &[],
+        0,
+    );
+    let worker = &report["worker_usage"];
+    assert_eq!(worker["prompt_usage"]["scope"], "main_agent_turn");
+    assert_eq!(worker["prompt_usage"]["counts"]["total_tokens"], 60);
+    let models = &worker["model_usage"];
+    assert_eq!(
+        models["scope"],
+        "turn_including_subagents_and_internal_calls"
+    );
+    assert_eq!(models["models"][1]["model"], "claude-haiku-4-5");
+    assert_eq!(models["models"][1]["counts"]["cached_input_tokens"], 3);
+    assert_eq!(models["models"][1]["counts"]["total_tokens"], 20);
+    assert!(models["models"][1]["counts"]["reasoning_tokens"].is_null());
+
+    let (_, _, report, _) = usage_report(
+        "opencode",
+        "opencode",
+        "1.19.6",
+        json!({
+            "stopReason":"end_turn",
+            "usage":{"inputTokens":10, "cachedReadTokens":30, "cachedWriteTokens":2,
+                     "outputTokens":20, "thoughtTokens":25, "totalTokens":87}
+        }),
+        &[],
+        0,
+    );
+    let worker = &report["worker_usage"];
+    assert_eq!(worker["prompt_usage"]["scope"], "last_assistant_message");
+    assert_eq!(worker["prompt_usage"]["output"], "excludes_reasoning");
+    assert_eq!(worker["prompt_usage"]["counts"]["total_tokens"], 87);
+    assert!(worker["model_usage"].is_null());
+    assert!(worker["model_hint"].is_null());
+    assert_eq!(worker["completeness"], "partial");
+}
+
+#[test]
+fn optional_telemetry_never_changes_outcomes_or_accepts_conflicting_counters() {
+    use serde_json::json;
+    for invalid in [
+        json!({"inputTokens":-1}),
+        json!({"totalTokens":9007199254740992_u64}),
+        json!({"inputTokens":9007199254740991_u64,"outputTokens":1}),
+        json!({"inputTokens":100,"cachedReadTokens":80,"outputTokens":5,"totalTokens":105}),
+        json!({"outputTokens":4,"thoughtTokens":5}),
+        json!("invalid optional metadata"),
+    ] {
+        let (code, receipt, report, _) =
+            codex_usage(json!({"stopReason":"end_turn","usage":invalid}), &[], 0);
+        assert_eq!(code, 0);
+        assert_eq!(receipt["status"], "completed");
+        assert_eq!(report["worker_usage"]["invalid_metadata"], true);
+        assert!(report["worker_usage"]["prompt_usage"].is_null());
+    }
+    for (stop, child, expected, status) in [
+        ("end_turn", 0, 0, "completed"),
+        ("max_tokens", 0, 1, "failed"),
+        ("end_turn", 5, 2, "unknown"),
+    ] {
+        let (code, receipt, report, _) = codex_usage(
+            json!({
+                "stopReason":stop, "usage":{"inputTokens":20}
+            }),
+            &[],
+            child,
+        );
+        assert_eq!(code, expected);
+        assert_eq!(receipt["status"], status);
+        let worker = &report["worker_usage"];
+        assert_eq!(worker["completeness"], "partial");
+        assert_eq!(worker["prompt_usage"]["counts"]["input_tokens"], 20);
+        assert!(worker["prompt_usage"]["counts"]["total_tokens"].is_null());
+        assert!(worker["model_hint"].is_null());
+    }
+    let (code, receipt, _, _) = codex_usage(
+        json!({"stopReason":"invalid","usage":{"totalTokens":99}}),
+        &[],
+        0,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(receipt["status"], "unknown");
+}
+
+#[test]
+fn excessive_or_ambiguous_model_rows_are_omitted_and_optional_usage_cannot_exhaust_report() {
+    use serde_json::json;
+    let model = |id: &str| {
+        json!({
+            "model":id,
+            "token_count":{"inputTokens":1,"cachedInputTokens":1,"cachedWriteTokens":1,
+                           "outputTokens":1,"reasoningOutputTokens":0,"totalTokens":4}
+        })
+    };
+    let run = |models: Vec<Value>, updates: &[Value]| {
+        usage_report(
+            "claude",
+            "claude-agent-acp",
+            "0.116.0",
+            json!({
+                "stopReason":"end_turn",
+                "usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2},
+                "_meta":{"quota":{"model_usage":models}}
+            }),
+            updates,
+            0,
+        )
+    };
+    for rows in [
+        (0..5).map(|n| model(&format!("model-{n}"))).collect(),
+        vec![model(&"x".repeat(97))],
+        vec![model("model-a"), model("model-a")],
+    ] {
+        let (code, _, report, _) = run(rows, &[]);
+        assert_eq!(code, 0);
+        assert!(report["worker_usage"]["model_usage"].is_null());
+        assert_eq!(report["worker_usage"]["invalid_metadata"], true);
+        assert_eq!(report["worker_usage"]["completeness"], "partial");
+    }
+
+    let rows = (0..4).map(|n| json!({
+        "model":format!("model-{n}-{}", "x".repeat(88)),
+        "token_count":{"inputTokens":1000000000000000_u64,"cachedInputTokens":1000000000000000_u64,
+                       "cachedWriteTokens":1000000000000000_u64,"outputTokens":1000000000000000_u64,
+                       "reasoningOutputTokens":0,"totalTokens":4000000000000000_u64}
+    })).collect();
+    let preview = "\u{0000}".repeat(1024);
+    let message = json!({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId":"fixture","update":{"sessionUpdate":"agent_message_chunk",
+        "content":{"type":"text","text":preview}}
+    }});
+    let (code, receipt, report, size) = run(rows, &[message]);
+    assert_eq!(code, 0);
+    assert_eq!(receipt["status"], "completed");
+    assert!(size <= 8192);
+    assert_eq!(report["untrusted_text_prefix"], preview);
+    assert_eq!(report["worker_usage"]["omitted"], "report_budget");
+}

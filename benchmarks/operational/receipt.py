@@ -8,7 +8,7 @@ import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
-from orchestrator import parse_receipt, reject_duplicate_keys
+from orchestrator import parse_receipt, read_report, reject_duplicate_keys, usage_metadata
 
 
 def read_prefix(path, bound):
@@ -29,7 +29,7 @@ def inspect(path, code):
                 "status": "unknown", "error": "UNREADABLE_RECEIPT"}, None
     result = {"receipt_valid": True, "receipt_bytes": size,
               "status": receipt["status"], "error": receipt.get("error")}
-    return result, ident if receipt.get("report") and code == 0 else None
+    return result, ident if receipt.get("report") else None
 
 
 def extract(root, ident, answer):
@@ -56,17 +56,26 @@ def main():
     p.add_argument("exit_code", type=int)
     p.add_argument("--report-root", type=Path)
     p.add_argument("--answer-out", type=Path)
+    p.add_argument("--usage", action="store_true", help="Read bounded worker usage explicitly")
     a = p.parse_args()
-    if bool(a.answer_out) != bool(a.report_root):
-        p.error("set --report-root and --answer-out together for an explicit diagnostic read")
+    if bool(a.answer_out or a.usage) != bool(a.report_root):
+        p.error("use --report-root with --usage or --answer-out")
     try:
         result, ident = inspect(a.receipt, a.exit_code)
     except (OSError, ValueError) as exc:
         p.exit(2, f"receipt capture: {exc}\n")
     status = 0 if result["receipt_valid"] else 2
+    if a.usage:
+        result["worker_usage"] = None
+        if ident:
+            try:
+                result["worker_usage"] = usage_metadata(read_report(a.report_root, ident, usage=True))
+            except (OSError, KeyError, TypeError, ValueError):
+                result["usage_error"] = "UNREADABLE_REPORT"
+                status = 2
     if a.answer_out:
         try:
-            if not ident:
+            if not ident or result["status"] != "completed":
                 raise ValueError
             extract(a.report_root, ident, a.answer_out)
             result["answer_extracted"] = True

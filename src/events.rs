@@ -133,6 +133,7 @@ pub struct Evidence {
     pub denied: bool,
     pub preview: String,
     pub truncated: bool,
+    pub usage: crate::usage::Observation,
 }
 
 impl Evidence {

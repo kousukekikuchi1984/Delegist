@@ -2,6 +2,7 @@
 mod acp;
 mod doctor;
 mod events;
+mod usage;
 mod version;
 
 use ErrorCode::*;
@@ -292,9 +293,11 @@ fn classify_exit(code: Option<i32>, e: &Evidence) -> OutcomeEvidence {
     }
 }
 
+const MAX_REPORT: usize = 8192;
+
 fn write_report(output: &mut impl Write, report: &serde_json::Value) -> bool {
     serde_json::to_vec(report)
-        .is_ok_and(|bytes| bytes.len() < 8192 && output.write_all(&bytes).is_ok())
+        .is_ok_and(|bytes| bytes.len() < MAX_REPORT && output.write_all(&bytes).is_ok())
         && output.write_all(b"\n").is_ok()
 }
 
@@ -335,14 +338,25 @@ fn execute(
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| BackendUnavailable)?;
-    let (code, e) = acp::turn(child, &r.cwd, &r.prompt);
+    let (code, e) = acp::turn(child, &r.cwd, &r.prompt, r.agent);
     let (status, error) = outcome(classify_exit(code, &e), &e);
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "version":2, "agent":r.agent, "task":r.task, "status":status, "error":error,
         "adapter_exit":code, "upstream_bytes":e.bytes, "events":e.events,
         "invalid_stream":e.invalid, "stop_reason":e.stop.as_ref().map(Stop::label),
         "untrusted_text_prefix":e.preview, "text_truncated":e.truncated, "task_verified":false
     });
+    report["worker_usage"] = e
+        .usage
+        .observation_report(r.agent, matches!(status, Status::Completed));
+    if serde_json::to_vec(&report).map_or(true, |bytes| bytes.len() >= MAX_REPORT) {
+        // The existing execution evidence always fits on its own. A larger
+        // optional reading must not turn a valid result into a write failure.
+        report["worker_usage"] = serde_json::json!({
+            "version": 1, "adapter": r.agent.launcher(), "adapter_version": r.agent.pinned_version(),
+            "completeness": "unavailable", "omitted": "report_budget"
+        });
+    }
     let report_path = format!("{id}/report.json");
     Ok(if store(file, &report) {
         let _ = dir.keep();

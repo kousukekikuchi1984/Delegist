@@ -212,3 +212,44 @@ echo '{"status":"completed"}'
             "verified": True,
         }
         assert json.loads(r.stderr) == expected_diagnostics
+
+    usage_args = [arg for arg in encoding_args if arg != "--diagnostics"]
+    for version, exit_field in ((1, "acpx_exit"), (2, "adapter_exit")):
+        encoding_report.write_text(json.dumps({"version": version, exit_field: 0}))
+        legacy = subprocess.run([*usage_args, "--usage"], env=env, capture_output=True, timeout=20)
+        assert legacy.returncode == 0 and json.loads(legacy.stderr) == {"worker_usage": None}
+
+    worker_usage = {
+        "version": 1, "adapter": "codex-acp", "adapter_version": "2.13.0",
+        "completeness": "reported", "provider": None, "requested_model": None,
+        "invalid_metadata": False, "model_hint": None, "model_usage": None,
+        "prompt_usage": {
+            "source": "acp_prompt_response_usage", "scope": "root_thread_turn",
+            "input": "excludes_cache", "output": "includes_reasoning",
+            "counts": {"input_tokens": 4, "output_tokens": 1, "total_tokens": 8,
+                       "cached_input_tokens": 3, "cache_write_tokens": None, "reasoning_tokens": None},
+        },
+    }
+    encoding_report.write_text(json.dumps({"version": 2, "worker_usage": worker_usage,
+                                           "untrusted_text_prefix": "untrusted context"}))
+    normal = subprocess.run(usage_args, env=env, capture_output=True, timeout=20)
+    explicit = subprocess.run([*usage_args, "--usage"], env=env, capture_output=True, timeout=20)
+    assert normal.returncode == explicit.returncode == 0
+    assert normal.stdout == explicit.stdout and not normal.stderr
+    assert json.loads(explicit.stderr) == {"worker_usage": worker_usage}
+
+    # A forged session-scoped total cannot be interpreted as a delegated turn.
+    worker_usage["prompt_usage"]["scope"] = "session"
+    encoding_report.write_text(json.dumps({"version": 2, "worker_usage": worker_usage}))
+    rejected = subprocess.run([*usage_args, "--usage"], env=env, capture_output=True, timeout=20)
+    assert rejected.returncode == 0 and rejected.stdout == normal.stdout
+    assert json.loads(rejected.stderr) == {"error": "UNREADABLE_REPORT"}
+
+    # The opt-in reader's machine-facing schema is also available on saved captures.
+    captured = [sys.executable, ROOT / "benchmarks/operational/receipt.py", encoding_receipt, "0",
+                "--report-root", artifact_root(home), "--usage"]
+    worker_usage["prompt_usage"]["scope"] = "root_thread_turn"
+    encoding_report.write_text(json.dumps({"version": 2, "worker_usage": worker_usage}))
+    saved = subprocess.run(captured, env=env, capture_output=True, timeout=20)
+    assert saved.returncode == 0 and not saved.stderr
+    assert json.loads(saved.stdout)["worker_usage"] == worker_usage

@@ -1,5 +1,8 @@
 //! One foreground turn over ACP v1 stdio.
-use crate::events::{Evidence, FRAME, Frame, Init, RpcError, Session, Terminal};
+use crate::{
+    Agent,
+    events::{Evidence, FRAME, Frame, Init, RpcError, Session, Terminal},
+};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -20,7 +23,7 @@ const SETUP: Duration = Duration::from_secs(15);
 const WRITE: Duration = Duration::from_secs(3);
 const SHUTDOWN: Duration = Duration::from_secs(3);
 
-pub fn turn(mut child: Child, cwd: &Path, prompt: &str) -> (Option<i32>, Evidence) {
+pub fn turn(mut child: Child, cwd: &Path, prompt: &str, agent: Agent) -> (Option<i32>, Evidence) {
     let mut evidence = Evidence::default();
     let exchange = (|| {
         let mut input = child.stdin.take().expect("ACP stdin is piped");
@@ -30,6 +33,7 @@ pub fn turn(mut child: Child, cwd: &Path, prompt: &str) -> (Option<i32>, Evidenc
         let mut output = BufReader::new(stdout);
         let mut line = Vec::new();
         let mut peer = Peer {
+            agent,
             input: &mut input,
             output: &mut output,
             line: &mut line,
@@ -61,6 +65,7 @@ pub fn turn(mut child: Child, cwd: &Path, prompt: &str) -> (Option<i32>, Evidenc
 }
 
 struct Peer<'a> {
+    agent: Agent,
     input: &'a mut ChildStdin,
     output: &'a mut BufReader<ChildStdout>,
     line: &'a mut Vec<u8>,
@@ -129,7 +134,7 @@ impl Peer<'_> {
             let frame = Frame::parse(self.line).ok_or_else(invalid)?;
             match (frame.method.as_deref(), frame.id) {
                 (Some("session/request_permission"), Some(request_id)) => {
-                    let params: Session = decode(frame.params)?;
+                    let params: Session = decode(frame.params.ok_or_else(invalid)?)?;
                     if Some(params.session_id.as_str()) != session {
                         return Err(invalid());
                     }
@@ -171,11 +176,17 @@ impl Peer<'_> {
                 (Some(_), None) => {}
                 (None, Some(reply_id)) if reply_id.as_u64() == Some(id) => {
                     if frame.error.is_some() {
-                        let _: RpcError = decode(frame.error)?;
+                        let _: RpcError = decode(frame.error.ok_or_else(invalid)?)?;
                         self.evidence.prompt_error = session.is_some();
                         return Ok(None);
                     }
-                    return decode(frame.result).map(Some);
+                    let raw = frame.result.ok_or_else(invalid)?;
+                    let response = decode(raw)?;
+                    if method == "session/prompt" {
+                        self.evidence.usage =
+                            crate::usage::Observation::from_response(self.agent, raw);
+                    }
+                    return Ok(Some(response));
                 }
                 (None, _) => return Err(invalid()),
             }
@@ -184,8 +195,8 @@ impl Peer<'_> {
     }
 }
 
-fn decode<T: DeserializeOwned>(raw: Option<&serde_json::value::RawValue>) -> io::Result<T> {
-    serde_json::from_str(raw.ok_or_else(invalid)?.get()).map_err(|_| invalid())
+fn decode<T: DeserializeOwned>(raw: &serde_json::value::RawValue) -> io::Result<T> {
+    serde_json::from_str(raw.get()).map_err(|_| invalid())
 }
 
 fn nonblocking(fd: &impl AsFd) -> io::Result<()> {

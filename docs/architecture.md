@@ -43,6 +43,8 @@ Report paths in receipts are relative to the platform data directory. On Linux, 
 
 Each version 2 report (maximum 8 KiB) stores the agent and task, `adapter_exit`, stop reason, bytes and frames read from the adapter, stream validity, and up to 1,024 UTF-8 bytes of assistant text for the session. Version 1 reports used `acpx_exit` and remain readable. This prefix can include intermediate assistant text. It is not a summary, a claim of completion, or proof of correctness. `text_truncated` indicates a dropped suffix of accepted text. No raw transcript, thoughts, tool outputs, stderr or prompt file is archived by Rust. The agent can still quote sensitive material in its own text. Retrieve it explicitly. `task_verified` is always false. An independent host verifier can store its own verdict.
 
+Reports may also contain versioned, bounded `worker_usage` evidence from the matching ACP prompt result. Access is explicit. The normal receipt, default diagnostics, execution classification, and task-acceptance contract keep their existing formats and semantics. The report format remains version 2 and older reports may omit the field. [Worker usage contract](worker-usage.md)
+
 ## Lifecycle decisions
 
 Each invocation starts one adapter process after its version probe. The client waits up to 15 seconds each for initialization and session creation. Writes and transport shutdown have three-second deadlines. After a prompt reply the client closes adapter stdin, drains stdout, and checks the adapter exit. A transport failure stops the direct child where possible. The host owns the overall prompt deadline and process containment because descendants can survive interruption. An invocation always starts a new session. Repeating a task label starts new work.
