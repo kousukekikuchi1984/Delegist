@@ -30,3 +30,32 @@ gh workflow run formal-verification.yml --ref YOUR_BRANCH -f benchmark=true
 ```
 
 The benchmark skips cache restore and uses three mutation workers. For a serial comparison with prepared dependencies, run `python3 formal/verify.py --mutation-jobs 1`. The JSON reports wall-clock times for Lake dependency resolution and builds, the project build, shared vectors, model checking, witness reconstruction, induction and audit, and each mutation. Parallel mutation durations overlap. The workflow records Lean and Rust provisioning and conformance separately. The same-runner warm measurement excludes transfer from the hosted cache service. See [issue #20](https://github.com/kousukekikuchi1984/Delegist/issues/20) for measured comparisons.
+
+## Lifecycle kernel replay comparison
+
+The optional replay comparison uses a fresh project build and rechecks the
+`Delegist.Lifecycle` artifacts on the same runner with Lean's bundled
+`leanchecker`. It compares the primary induction theorem names and each theorem's
+axiom dependencies with the full proof audit. It reruns the finite model check,
+the symbolic witnesses, the pure contract and shared outcome vectors, and all
+three mutation checks. The workflow still runs Rust conformance once on the
+same checkout.
+
+Reproduce the CI comparison with:
+
+```sh
+gh workflow run formal-verification.yml --ref YOUR_BRANCH -f compare_replay=true
+```
+
+With the pinned toolchain already provisioned, use a fresh project build
+directory locally and run:
+
+```sh
+python3 formal/verify.py --mutation-jobs 3 --compare-lifecycle-replay
+```
+
+The comparison reports both paths after dependency preparation. It measures
+replay on newly produced artifacts in one job. Ordinary CI continues to
+generate proofs and the experiment does not restore project proofs from an
+external artifact or a shared cache. See [issue #20](https://github.com/kousukekikuchi1984/Delegist/issues/20)
+for the measured results and the open questions about cross-run reuse.

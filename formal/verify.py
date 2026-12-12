@@ -106,7 +106,10 @@ def proof_inventory(output: str) -> dict[str, list[str]]:
     lines = re.findall(r"Delegist replay inventory (\[.*\])$", output, re.MULTILINE)
     if len(lines) != 1:
         raise SystemExit("Expected one proof inventory")
-    records = json.loads(lines[0])
+    return normalize_inventory(json.loads(lines[0]))
+
+
+def normalize_inventory(records) -> dict[str, list[str]]:
     proofs = {name: sorted(dependencies) for name, dependencies in records}
     if not proofs or len(proofs) != len(records):
         raise SystemExit("Empty or duplicate induction proof inventory")
@@ -117,6 +120,7 @@ def compare_lifecycle_replay(lifecycle, locked, output, states, witnesses, proof
                              full_mutations, jobs, full_wall):
     # This experiment reuses only artifacts freshly built in this invocation.
     # Never accept an external project artifact or reuse a cached success verdict.
+    start = monotonic()
     original = lifecycle.read_bytes()
     library = ROOT / ".lake" / "build" / "lib" / "lean" / "Delegist"
     artifacts = [library / f"Lifecycle.olean{suffix}" for suffix in ("", ".server", ".private")]
@@ -127,7 +131,6 @@ def compare_lifecycle_replay(lifecycle, locked, output, states, witnesses, proof
     if len(expected) != proof_count:
         raise SystemExit("Induction proof inventory differs from the full audit count")
 
-    start = monotonic()
     check_dependency_sources(locked, require_all=True)
     replay_output, kernel = measured("lifecycle_kernel_replay", "lake", "env", "leanchecker",
                                      "--verbose", "Delegist.Lifecycle")
@@ -139,6 +142,8 @@ def compare_lifecycle_replay(lifecycle, locked, output, states, witnesses, proof
     with tempfile.TemporaryDirectory(dir=ROOT / ".lake") as directory:
         trial = Path(directory)
         audit = trial / "ReplayAudit.lean"
+        inventory_file = trial / "replay-inventory.json"
+        inventory_path = json.dumps(str(inventory_file.relative_to(ROOT)))
         names = json.dumps(json.dumps(list(expected)))
         audit.write_text(f"""module
 import all Delegist.Lifecycle
@@ -153,11 +158,13 @@ run_cmd do
       throwError "Missing replay induction proof {{name}}"
     let dependencies ← collectAxioms name
     inventory := inventory.push (name, dependencies)
-  logInfo m!"Delegist replay inventory {{(toJson inventory).compress}}"
+  IO.FS.writeFile {inventory_path} (toJson inventory).compress
 """)
-        audit_output, audit_time = measured("lifecycle_replay_audit", "lake", "lean",
-                                            str(audit.relative_to(ROOT)))
-        if proof_inventory(audit_output) != expected:
+        _, audit_time = measured("lifecycle_replay_audit", "lake", "env", "lean",
+                                 str(audit.relative_to(ROOT)))
+        if not inventory_file.is_file():
+            raise SystemExit("Kernel replay audit did not produce a proof inventory")
+        if normalize_inventory(json.loads(inventory_file.read_text())) != expected:
             raise SystemExit("Proof names or axiom dependencies differ after kernel replay")
 
         boundary = "\n#check_invariants\n"
@@ -166,7 +173,7 @@ run_cmd do
             raise SystemExit("Expected one boundary before induction proof generation")
         behavior = trial / "ReplayBehavior.lean"
         behavior.write_text(source.split(boundary, 1)[0] + "\nend Execution\n")
-        behavior_output, behavior_time = measured("lifecycle_replay_behavior", "lake", "lean",
+        behavior_output, behavior_time = measured("lifecycle_replay_behavior", "lake", "env", "lean",
                                                   str(behavior.relative_to(ROOT)))
         if model_evidence(behavior_output) != (states, witnesses):
             raise SystemExit("Finite model or witness coverage differs after kernel replay")
