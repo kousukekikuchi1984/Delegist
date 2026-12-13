@@ -1,5 +1,13 @@
 # Delegist
 
+```mermaid
+flowchart LR
+  H["Host · task + selected agent"] --> D["Delegist · one ACP turn"]
+  D <-->|"ACP"| A["Coding agent"]
+  D --> R["JSON receipt · ≤384 bytes"]
+  R --> V["Host · verify or reconcile"]
+```
+
 Delegist gives AI orchestrators a deterministic way to run one coding-agent turn. It returns one JSON receipt capped at **384 bytes**, including the newline, and keeps agent output out of the orchestrator's default context. It adds zero model calls.
 
 ## Why use Delegist?
