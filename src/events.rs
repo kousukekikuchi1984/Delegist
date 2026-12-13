@@ -125,7 +125,7 @@ enum Content {
 
 #[derive(Default)]
 pub struct Evidence {
-    pub catalog: Option<crate::models::Catalog>,
+    pub model: crate::models::State,
     pub bytes: u64,
     pub events: u64,
     pub invalid: bool,

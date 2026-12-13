@@ -28,8 +28,10 @@ pub fn turn(
     cwd: &Path,
     prompt: Option<&str>,
     agent: Agent,
+    model: Option<String>,
 ) -> (Option<i32>, Evidence) {
     let mut evidence = Evidence::default();
+    evidence.model.requested = model;
     let exchange = (|| {
         let mut input = child.stdin.take().expect("ACP stdin is piped");
         let stdout = child.stdout.take().expect("ACP stdout is piped");
@@ -52,6 +54,15 @@ pub fn turn(
         let deadline = Instant::now() + SHUTDOWN;
         while read_frame(&mut output, &mut line, &mut evidence, Some(deadline))? {
             let frame = Frame::parse(&line).ok_or_else(invalid)?;
+            if frame.method.as_deref() == Some("session/update") && evidence.model.session.is_some()
+            {
+                let result = evidence
+                    .model
+                    .update(frame.params.ok_or_else(invalid)?, prompt.is_some());
+                if prompt.is_none() {
+                    result?
+                }
+            }
             if frame.method.is_none() || frame.id.is_some() {
                 return Err(invalid());
             }
@@ -111,10 +122,20 @@ impl Peer<'_> {
             return Err(invalid());
         }
 
-        let Some(prompt) = prompt else {
-            self.evidence.catalog = decode::<crate::models::Snapshot>(&raw)?.catalog()?;
-            return Ok(());
-        };
+        if prompt.is_none() || self.evidence.model.requested.is_some() {
+            self.evidence.model.session = Some(session.session_id.clone());
+            if self.evidence.model.requested.is_some() {
+                self.evidence.model.error = Some(crate::ErrorCode::ModelInvalid);
+            }
+            self.evidence
+                .model
+                .check(decode::<crate::models::Snapshot>(&raw)?.catalog()?, true)?;
+        }
+        let Some(prompt) = prompt else { return Ok(()) };
+        if let Some(wanted) = self.evidence.model.requested.clone() {
+            self.select(&session.session_id, &wanted)?;
+            self.evidence.model.error = None;
+        }
         let result: Option<Terminal> = self.request(
             2,
             "session/prompt",
@@ -126,6 +147,50 @@ impl Peer<'_> {
         )?;
         self.evidence.stop = result.map(|terminal| terminal.stop_reason);
         Ok(())
+    }
+
+    fn select(&mut self, session: &str, wanted: &str) -> io::Result<()> {
+        use crate::ErrorCode::*;
+        let c = self.evidence.model.catalog.as_ref().ok_or_else(invalid)?;
+        if c.current != wanted {
+            let params = json!({"sessionId":session,"configId":c.config_id,"value":wanted});
+            self.evidence.model.error = Some(ModelStateUnavailable);
+            let reply: Option<Box<serde_json::value::RawValue>> =
+                self.request(3, "session/set_config_option", params, None)?;
+            let Some(raw) = reply else {
+                self.evidence.model.error = Some(ModelRejected);
+                return Err(invalid());
+            };
+            self.evidence.model.error = Some(ModelInvalid);
+            self.evidence
+                .model
+                .check(decode::<crate::models::Snapshot>(&raw)?.catalog()?, false)?;
+        }
+        // Consume queued notifications, including those sharing the reply's read.
+        // An incomplete frame cannot be ignored at this boundary.
+        let deadline = Instant::now() + SETUP;
+        self.evidence.model.error = Some(ModelStateUnavailable);
+        loop {
+            match self.output.fill_buf() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => return Err(e),
+                Ok([]) => return Err(invalid()),
+                Ok(_) => {}
+            }
+            if !read_frame(self.output, self.line, self.evidence, Some(deadline))? {
+                return Err(invalid());
+            }
+            let frame = Frame::parse(self.line).ok_or_else(invalid)?;
+            if frame.method.is_none() || frame.id.is_some() {
+                return Err(invalid());
+            }
+            if frame.method.as_deref() == Some("session/update") {
+                self.evidence
+                    .model
+                    .update(frame.params.ok_or_else(invalid)?, false)?;
+                self.evidence.model.error = Some(ModelStateUnavailable);
+            }
+        }
     }
 
     fn request<T: DeserializeOwned>(
@@ -177,6 +242,19 @@ impl Peer<'_> {
                     )?;
                 }
                 (Some("session/update"), None) => {
+                    if self.evidence.model.requested.is_some() && method != "initialize" {
+                        let result = self
+                            .evidence
+                            .model
+                            .update(frame.params.ok_or_else(invalid)?, session.is_some());
+                        if session.is_none() {
+                            result?;
+                            if method == "session/set_config_option" {
+                                self.evidence.model.error =
+                                    Some(crate::ErrorCode::ModelStateUnavailable);
+                            }
+                        }
+                    }
                     if let Some(session) = session {
                         self.evidence
                             .observe_update(frame.params.ok_or_else(invalid)?, session)

@@ -21,6 +21,12 @@ use std::{
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum ErrorCode {
+    ModelUnsupported,
+    ModelInvalid,
+    ModelUnavailable,
+    ModelMismatch,
+    ModelRejected,
+    ModelStateUnavailable,
     InvalidRequest,
     UnsupportedCapability,
     UnsafeConfiguration,
@@ -53,7 +59,7 @@ struct Reply {
     report: Option<String>,
 }
 type Res<T> = Result<T, ErrorCode>;
-const HELP: &str = "delegist --version\ndelegist doctor\ndelegist models --agent codex|claude|opencode --cwd DIR\ndelegist run --agent codex|claude|opencode --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
+const HELP: &str = "delegist --version\ndelegist doctor\ndelegist models --agent codex|claude|opencode --cwd DIR\ndelegist run --agent codex|claude|opencode [--model ID] --task ID --cwd DIR --prompt-file FILE\nUse - for stdin. Foreground only. JSON on stdout. A completed turn requires independent verification.";
 const MAX_REPLY: usize = 384;
 
 #[derive(Clone, Copy, Serialize)]
@@ -77,15 +83,16 @@ struct Request {
     task: String,
     cwd: PathBuf,
     prompt: String,
+    model: Option<String>,
 }
 
 fn parse(args: Vec<String>) -> Res<Request> {
     if args.first().map(String::as_str) != Some("run") {
         return Err(UnsupportedCapability);
     }
-    let mut opts = [None, None, None, None];
+    let mut opts = [None, None, None, None, None];
     for pair in args[1..].chunks(2) {
-        let idx = ["--agent", "--task", "--cwd", "--prompt-file"]
+        let idx = ["--agent", "--task", "--cwd", "--prompt-file", "--model"]
             .iter()
             .position(|k| k == &pair[0])
             .ok_or(UnsupportedCapability)?;
@@ -93,9 +100,12 @@ fn parse(args: Vec<String>) -> Res<Request> {
             return Err(InvalidRequest);
         }
     }
-    let [Some(agent), Some(task), Some(cwd), Some(file)] = opts else {
+    let [Some(agent), Some(task), Some(cwd), Some(file), model] = opts else {
         return Err(InvalidRequest);
     };
+    if model.is_some_and(|m| !models::valid(m)) {
+        return Err(InvalidRequest);
+    }
     let agent = parse_agent(agent)?;
     if task.is_empty()
         || task.len() > 64
@@ -123,6 +133,7 @@ fn parse(args: Vec<String>) -> Res<Request> {
         return Err(InvalidRequest);
     }
     Ok(Request {
+        model: model.cloned(),
         agent,
         task: task.clone(),
         cwd,
@@ -340,11 +351,11 @@ fn discover(args: &[String]) -> Res<serde_json::Value> {
     let cwd = cwd.ok_or(InvalidRequest)?;
     let host = Host::new(&cwd)?;
     let child = spawn(launcher(&host, agent, &cwd)?)?;
-    let (code, e) = acp::turn(child, &cwd, None, agent);
+    let (code, e) = acp::turn(child, &cwd, None, agent, None);
     if code != Some(0) || e.invalid {
         return Err(ExecutionStateUnavailable);
     }
-    Ok(models::output(agent, e.catalog))
+    Ok(models::output(agent, e.model.catalog))
 }
 fn parse_agent(agent: &str) -> Res<Agent> {
     let agent = match agent {
@@ -376,8 +387,12 @@ fn execute(
     let (dir, file) = artifact(&h.reports)?;
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     let child = spawn(command)?;
-    let (code, e) = acp::turn(child, &r.cwd, Some(&r.prompt), r.agent);
-    let (status, error) = outcome(classify_exit(code, &e), &e);
+    let (code, e) = acp::turn(child, &r.cwd, Some(&r.prompt), r.agent, r.model);
+    let (status, error) = match e.model.error {
+        Some(err @ ModelStateUnavailable) => (Status::Unknown, Some(err)),
+        Some(err) => (Status::Failed, Some(err)),
+        None => outcome(classify_exit(code, &e), &e),
+    };
     let mut report = serde_json::json!({
         "version":2, "agent":r.agent, "task":r.task, "status":status, "error":error,
         "adapter_exit":code, "upstream_bytes":e.bytes, "events":e.events,
@@ -573,6 +588,7 @@ mod tests {
             fs::set_permissions(&backend, fs::Permissions::from_mode(0o700)).unwrap();
             let receipt = execute(
                 Request {
+                    model: None,
                     agent: Agent::Codex,
                     task: "report-test".into(),
                     cwd: work,

@@ -134,3 +134,78 @@ pub fn output(agent: Agent, catalog: Option<Catalog>) -> Value {
     }
     out
 }
+
+#[derive(Default)]
+pub struct State {
+    pub session: Option<String>,
+    pub requested: Option<String>,
+    pub error: Option<crate::ErrorCode>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub changed: bool,
+    pub catalog: Option<Catalog>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Notification<'a> {
+    session_id: String,
+    #[serde(borrow)]
+    update: &'a serde_json::value::RawValue,
+}
+#[derive(Deserialize)]
+struct Kind {
+    #[serde(rename = "sessionUpdate")]
+    kind: String,
+}
+impl State {
+    pub fn check(&mut self, next: Option<Catalog>, initial: bool) -> io::Result<()> {
+        use crate::ErrorCode::*;
+        let Some(wanted) = &self.requested else {
+            self.catalog = next;
+            return Ok(());
+        };
+        self.error = Some(ModelInvalid);
+        let Some(c) = next else {
+            if initial {
+                self.error = Some(ModelUnsupported)
+            }
+            return require(false);
+        };
+        if let Some(old) = &self.catalog {
+            require(old.config_id == c.config_id)?
+        }
+        self.before = Some(c.current.clone());
+        if !c.models.iter().any(|m| &m.id == wanted) {
+            if initial {
+                self.error = Some(ModelUnavailable)
+            }
+            return require(false);
+        }
+        if !initial && &c.current != wanted {
+            self.error = Some(ModelMismatch);
+            return require(false);
+        }
+        self.catalog = Some(c);
+        Ok(())
+    }
+    pub fn update(
+        &mut self,
+        raw: &serde_json::value::RawValue,
+        dispatched: bool,
+    ) -> io::Result<()> {
+        let n: Notification = serde_json::from_str(raw.get())?;
+        let k: Kind = serde_json::from_str(n.update.get())?;
+        if k.kind != "config_option_update" {
+            return Ok(());
+        }
+        require(self.session.as_ref() == Some(&n.session_id))?;
+        let next = serde_json::from_str::<Snapshot>(n.update.get())?.catalog()?;
+        if dispatched {
+            self.after = next.map(|c| c.current);
+            self.changed |= self.after != self.before;
+            Ok(())
+        } else {
+            self.check(next, false)
+        }
+    }
+}
