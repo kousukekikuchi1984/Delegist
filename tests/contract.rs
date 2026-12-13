@@ -285,7 +285,8 @@ fn preflight_errors() {
         (4, "../escape", "INVALID_REQUEST"),
         (6, "/", "INVALID_REQUEST"),
         (6, "/nonexistent-fixture", "INVALID_REQUEST"),
-        (7, "--model", "UNSUPPORTED_CAPABILITY"),
+        (7, "--model", "INVALID_REQUEST"),
+        (7, "--other", "UNSUPPORTED_CAPABILITY"),
     ] {
         let mut a = h.args();
         a[idx] = value;
@@ -807,4 +808,222 @@ fn excessive_or_ambiguous_model_rows_are_omitted_and_optional_usage_cannot_exhau
     assert!(size <= 8192);
     assert_eq!(report["untrusted_text_prefix"], preview);
     assert_eq!(report["worker_usage"]["omitted"], "report_budget");
+}
+
+fn selector(current: &str) -> Value {
+    serde_json::json!({"id":"backend.choice","type":"select","category":"model","name":"Model","currentValue":current,"options":[{"group":"g","name":"Group","options":[{"name":"First","value":"Alpha"},{"name":"Second","value":"a/B"}]}]})
+}
+fn model_peer(h: &Host, configs: Value, body: &str) {
+    h.adapter("claude-agent-acp","0.116.0",&format!(r#"
+ read -r init || exit 90
+ printf '%s\n' '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":1}}}}'
+ read -r new || exit 91
+ printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"sessionId":"fixture","configOptions":{configs}}}}}'
+ {body}
+ while read -r extra; do printf '%s\n' "$extra" >> "$HOME/extra"; done
+ "#))
+}
+fn run_model(h: &Host, id: &str) -> (Value, Value) {
+    let mut args = h.args();
+    args[2] = "claude";
+    args.extend(["--model", id]);
+    let (_, r) = h.call(&args, "work");
+    let report = fs::read(h.report_root().join(r["report"].as_str().unwrap())).unwrap();
+    assert!(report.len() <= 8192);
+    assert!(!h.home.join("extra").exists());
+    (r, serde_json::from_slice(&report).unwrap())
+}
+fn config_update(id: &str) -> Value {
+    serde_json::json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"config_option_update","configOptions":[selector(id)]}}})
+}
+#[test]
+fn explicit_model_dispatch() {
+    for already in [true, false] {
+        let h = Host::new();
+        let setup = if already {
+            String::new()
+        } else {
+            format!(
+                r#"
+ read -r req || exit 92
+ printf '%s\n' "$req" > "$HOME/set"
+ printf '%s\n' '{}' '{{"jsonrpc":"2.0","id":3,"result":{{"configOptions":[{}]}}}}'
+ "#,
+                config_update("a/B"),
+                selector("a/B")
+            )
+        };
+        let mut body = format!(
+            r#"{setup}
+ read -r req || exit 93
+ printf '%s\n' "$req" > "$HOME/prompt"
+ "#
+        );
+        if !already {
+            body += &format!("printf '%s\\n' '{}'\n", config_update("Alpha"));
+            body += r#"printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"usage_update","_meta":{"_claude/model":"Other"}}}}'
+ "#;
+        }
+        body += r#"printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":2,"totalTokens":12}}}'"#;
+        model_peer(
+            &h,
+            serde_json::json!([selector(if already { "a/B" } else { "Alpha" })]),
+            &body,
+        );
+        let (r, report) = run_model(&h, "a/B");
+        assert_eq!(r["status"], "completed", "{report}");
+        assert_eq!(h.message("prompt")["method"], "session/prompt");
+        let m = &report["model_selection"];
+        assert_eq!(m["requested"], "a/B");
+        assert_eq!(m["selected_before"], "a/B");
+        assert_eq!(report["task_verified"], false);
+        assert!(report["worker_usage"]["model_usage"].is_null());
+        if already {
+            assert!(!h.home.join("set").exists());
+            assert!(m["effective"].is_null());
+            assert_eq!(m["compliance"], "unverified");
+        } else {
+            assert_eq!(
+                h.message("set")["params"],
+                serde_json::json!({"sessionId":"fixture","configId":"backend.choice","value":"a/B"})
+            );
+            assert_eq!(m["selected_after"], "Alpha");
+            assert_eq!(m["effective"], "Other");
+            assert_eq!(m["compliance"], "violation");
+        }
+    }
+}
+
+#[test]
+fn no_prompt_after_selection_failure() {
+    use serde_json::json;
+    let ack = |s| json!({"jsonrpc":"2.0","id":3,"result":{"configOptions":[selector(s)]}});
+    let mut dup = selector("Alpha");
+    dup["options"][0]["options"][0]["value"] = json!("a/B");
+    for (options, reply, error) in [
+        (json!([]), None, "MODEL_UNSUPPORTED"),
+        (json!([dup]), None, "MODEL_INVALID"),
+        (
+            json!([selector("Alpha"), selector("Alpha")]),
+            None,
+            "MODEL_INVALID",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(String::new()),
+            "MODEL_STATE_UNAVAILABLE",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"rejected"}})
+                    .to_string(),
+            ),
+            "MODEL_REJECTED",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"unsupported"}})
+                    .to_string(),
+            ),
+            "MODEL_UNSUPPORTED",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(json!({"jsonrpc":"2.0","id":3,"result":{}}).to_string()),
+            "MODEL_INVALID",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(ack("Alpha").to_string()),
+            "MODEL_MISMATCH",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(format!("{}\n{}", config_update("Alpha"), ack("a/B"))),
+            "MODEL_MISMATCH",
+        ),
+        (
+            json!([selector("Alpha")]),
+            Some(format!("{}\n{}", ack("a/B"), config_update("Alpha"))),
+            "MODEL_MISMATCH",
+        ),
+    ] {
+        let h = Host::new();
+        let body = reply
+            .map(|line| {
+                format!(
+                    "read -r set || exit 91\n{}",
+                    if line.is_empty() {
+                        "exit 1".to_string()
+                    } else {
+                        format!("printf '%s\\n' '{line}'")
+                    }
+                )
+            })
+            .unwrap_or_default();
+        model_peer(&h, options, &body);
+        let (r, report) = run_model(&h, "a/B");
+        assert_eq!(r["status"], "unknown");
+        assert_eq!(r["error"], error, "{report}");
+        assert_eq!(report["model_selection"]["dispatch_attempted"], false);
+    }
+    let h = Host::new();
+    model_peer(&h, json!([selector("Alpha")]), "");
+    assert_eq!(run_model(&h, "alpha").0["error"], "MODEL_UNAVAILABLE");
+    for bad in ["", "bad\n", "x".repeat(257).as_str()] {
+        let mut args = h.args();
+        args.extend(["--model", bad]);
+        assert_eq!(h.call(&args, "x").1["error"], "INVALID_REQUEST");
+    }
+}
+
+#[test]
+fn prompt_free_discovery() {
+    use serde_json::json;
+    let h = Host::new();
+    let discover = |c: Value, body: &str| {
+        model_peer(&h, c, body);
+        let out = Command::new(env!("CARGO_BIN_EXE_delegist"))
+            .args([
+                "models",
+                "--agent",
+                "claude",
+                "--cwd",
+                h.work.to_str().unwrap(),
+            ])
+            .env_clear()
+            .env("HOME", &h.home)
+            .env("PATH", &h.bin)
+            .output()
+            .unwrap();
+        assert!(out.stdout.len() <= 16384);
+        assert!(!h.home.join("extra").exists());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(discover(json!([]), "")["selection_supported"], false);
+    let r = discover(
+        json!([selector("Alpha")]),
+        &format!("printf '%s\\n' '{}'", config_update("a/B")),
+    );
+    assert_eq!(r["current_model"], "a/B");
+    assert_eq!(
+        r["models"][1],
+        json!({"id":"a/B","name":"Second","group":"g","group_name":"Group"})
+    );
+    let mut c = selector("Alpha");
+    c["options"] = json!([]);
+    assert_eq!(discover(json!([c]), "")["total"], 0);
+    c["options"] = json!(
+        (0..500)
+            .map(|i| json!({"value":i.to_string(),"name":"N"}))
+            .collect::<Vec<_>>()
+    );
+    let r = discover(json!([c]), "");
+    assert_eq!(r["complete"], false);
+    assert_eq!(r["total"], 500);
+    assert_eq!(r["models"].as_array().unwrap().len(), 64);
+    c["options"][0]["value"] = json!("z".repeat(257));
+    assert!(discover(json!([c]), "")["error"].is_string());
 }

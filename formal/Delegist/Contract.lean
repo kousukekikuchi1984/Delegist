@@ -103,9 +103,29 @@ theorem receipt_budget (syntaxBytes status id error exitCode report : Nat)
     syntaxBytes + status + id + error + exitCode + report ≤ 384 := by
   omega
 
+/-- Refine the lifecycle's sessionReady boundary. A configuration exchange
+    consumes no delegated turn. Only a verified run can reach submit. -/
+inductive ModelGate where
+  | discovery | unconstrained | rejected | selection (wanted reported : String) (contradiction : Bool)
+
+def ModelGate.ready : ModelGate → Bool
+  | .discovery | .rejected => false
+  | .unconstrained => true
+  | .selection wanted reported contradiction => wanted == reported && !contradiction
+
+theorem no_dispatch_without_selection (wanted reported : String) (conflict : Bool)
+    (h : wanted ≠ reported ∨ conflict = true) :
+    (ModelGate.selection wanted reported conflict).ready = false := by
+  rcases h with h | h <;> simp [ModelGate.ready, h]
+
+theorem no_discovery_or_rejected_dispatch :
+    ModelGate.discovery.ready = false ∧ ModelGate.rejected.ready = false := by
+  exact ⟨rfl, rfl⟩
+
 open Lean in
 run_cmd do
-  for theoremName in [``completed_iff, ``failed_iff, ``unknown_iff, ``lost_artifact_unknown,
+  for theoremName in [``no_dispatch_without_selection, ``no_discovery_or_rejected_dispatch,
+      ``completed_iff, ``failed_iff, ``unknown_iff, ``lost_artifact_unknown,
       ``denial_requires_local_write, ``raw_exit_five_unknown, ``receipt_budget] do
     for axiomName in ← collectAxioms theoremName do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains axiomName do
