@@ -14,13 +14,9 @@ fn require(ok: bool) -> io::Result<()> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    #[serde(default, deserialize_with = "options")]
+    #[serde(default)]
     config_options: Vec<Config>,
 }
-fn options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Config>, D::Error> {
-    Vec::deserialize(d)
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Config {
@@ -137,6 +133,10 @@ pub fn output(agent: Agent, catalog: Option<Catalog>) -> Value {
 
 #[derive(Default)]
 pub struct State {
+    pub attempted: bool,
+    effective: Option<String>,
+    first_mismatch: Option<String>,
+
     pub session: Option<String>,
     pub requested: Option<String>,
     pub error: Option<crate::ErrorCode>,
@@ -158,13 +158,22 @@ struct Kind {
     kind: String,
 }
 impl State {
+    // A valid refusal does not make the JSON-RPC stream malformed.
+    pub fn stopped(&self) -> bool {
+        use crate::ErrorCode::*;
+        matches!(
+            self.error,
+            Some(ModelMismatch | ModelRejected | ModelUnavailable | ModelUnsupported)
+        )
+    }
+
     pub fn check(&mut self, next: Option<Catalog>, initial: bool) -> io::Result<()> {
         use crate::ErrorCode::*;
         let Some(wanted) = &self.requested else {
             self.catalog = next;
             return Ok(());
         };
-        self.error = Some(ModelInvalid);
+        let previous = self.error.replace(ModelInvalid);
         let Some(c) = next else {
             if initial {
                 self.error = Some(ModelUnsupported)
@@ -185,15 +194,20 @@ impl State {
             self.error = Some(ModelMismatch);
             return require(false);
         }
+        self.error = previous;
         self.catalog = Some(c);
         Ok(())
     }
     pub fn update(
         &mut self,
         raw: &serde_json::value::RawValue,
+        agent: Agent,
         dispatched: bool,
     ) -> io::Result<()> {
         let n: Notification = serde_json::from_str(raw.get())?;
+        if dispatched && self.session.as_ref() == Some(&n.session_id) {
+            self.observe_assistant(agent, n.update);
+        }
         let k: Kind = serde_json::from_str(n.update.get())?;
         if k.kind != "config_option_update" {
             return Ok(());
@@ -206,6 +220,52 @@ impl State {
             Ok(())
         } else {
             self.check(next, false)
+        }
+    }
+}
+
+impl State {
+    pub fn report(&self) -> Value {
+        json!({
+            "version":1,
+            "requested":self.requested,
+            "selected_before":self.before,
+            "selected_after":self.after,
+            "selection_changed":self.changed,
+            "dispatch_attempted":self.attempted,
+            "effective":self.effective,
+            "effective_source":self.effective.as_ref().map(|_|"claude_usage_update_last_assistant"),
+            "first_effective_mismatch":self.first_mismatch,
+            "compliance":if self.first_mismatch.is_some() {"violation"}else{"unverified"},
+            "strict_enforcement":false
+        })
+    }
+
+    fn observe_assistant(&mut self, agent: Agent, raw: &serde_json::value::RawValue) {
+        if !matches!(agent, Agent::Claude) || self.requested.is_none() {
+            return;
+        }
+        #[derive(Deserialize)]
+        struct UsageUpdate {
+            #[serde(rename = "sessionUpdate")]
+            kind: String,
+            #[serde(rename = "_meta")]
+            meta: Assistant,
+        }
+        #[derive(Deserialize)]
+        struct Assistant {
+            #[serde(rename = "_claude/model")]
+            model: String,
+        }
+        let Ok(event) = serde_json::from_str::<UsageUpdate>(raw.get()) else {
+            return;
+        };
+        if event.kind == "usage_update" && valid(&event.meta.model) {
+            if self.requested.as_ref() != Some(&event.meta.model) {
+                self.first_mismatch
+                    .get_or_insert_with(|| event.meta.model.clone());
+            }
+            self.effective = Some(event.meta.model);
         }
     }
 }

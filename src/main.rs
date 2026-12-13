@@ -388,11 +388,11 @@ fn execute(
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     let child = spawn(command)?;
     let (code, e) = acp::turn(child, &r.cwd, Some(&r.prompt), r.agent, r.model);
-    let (status, error) = match e.model.error {
-        Some(err @ ModelStateUnavailable) => (Status::Unknown, Some(err)),
-        Some(err) => (Status::Failed, Some(err)),
-        None => outcome(classify_exit(code, &e), &e),
-    };
+    let (status, mut error) = outcome(classify_exit(code, &e), &e);
+    // Preserve post-launch uncertainty. A selection stop refines only the reason.
+    if matches!(status, Status::Unknown) && e.model.error.is_some() {
+        error = e.model.error;
+    }
     let mut report = serde_json::json!({
         "version":2, "agent":r.agent, "task":r.task, "status":status, "error":error,
         "adapter_exit":code, "upstream_bytes":e.bytes, "events":e.events,
@@ -409,6 +409,15 @@ fn execute(
             "version": 1, "adapter": r.agent.launcher(), "adapter_version": r.agent.pinned_version(),
             "completeness": "unavailable", "omitted": "report_budget"
         });
+    }
+    if e.model.requested.is_some() {
+        report["model_selection"] = e.model.report();
+        if serde_json::to_vec(&report).map_or(true, |bytes| bytes.len() >= MAX_REPORT) {
+            report["model_selection"] = serde_json::json!({"version":1,"omitted":"report_budget","compliance":report["model_selection"]["compliance"]});
+            if serde_json::to_vec(&report).map_or(true, |bytes| bytes.len() >= MAX_REPORT) {
+                report.as_object_mut().unwrap().remove("model_selection");
+            }
+        }
     }
     let report_path = format!("{id}/report.json");
     Ok(if store(file, &report) {

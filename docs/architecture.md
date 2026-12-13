@@ -1,12 +1,12 @@
 # Foreground execution contract
 
-The host selects an agent and provides an already allocated workspace. The skill makes one blocking CLI call. Rust validates the request, checks the selected launcher version, starts the adapter and exchanges ACP v1 JSON-RPC frames directly. Each run initializes the adapter, creates one session and sends one prompt. Provider authentication belongs to the external agent. There is no model client, database, daemon, session store, scheduler or retry loop in the dispatcher.
+The host selects an agent and provides an already allocated workspace. The skill makes one blocking CLI call. Rust validates the request, checks the selected launcher version, starts the adapter and exchanges ACP v1 JSON-RPC frames directly. Each run initializes the adapter, creates one session and sends at most one prompt. Provider authentication belongs to the external agent. There is no model client, database, daemon, session store, scheduler or retry loop in the dispatcher.
 
 ## Inputs
 
-`run` requires each option exactly once. The agent is `codex`, `claude` or `opencode`. Task IDs use 1–64 ASCII letters, digits, hyphens or underscores. IDs correlate work for the caller and never form a path. The cwd must resolve to an existing directory, cannot be the filesystem root, cannot contain HOME, and must be outside the artifact root. Use a UTF-8 regular prompt file or stdin, up to 65,536 bytes. Empty/whitespace input fails validation. One encoded ACP text block preserves literal input including text resembling structured JSON. The Rust client writes ACP frames through a nonblocking pipe with a write deadline.
+`run` requires agent, task, cwd and prompt-file exactly once. The agent is `codex`, `claude` or `opencode`. Task IDs use 1–64 ASCII letters, digits, hyphens or underscores. IDs correlate work for the caller and never form a path. The cwd must resolve to an existing directory, cannot be the filesystem root, cannot contain HOME, and must be outside the artifact root. Use a UTF-8 regular prompt file or stdin, up to 65,536 bytes. Empty/whitespace input fails validation. One encoded ACP text block preserves literal input including text resembling structured JSON. The Rust client writes ACP frames through a nonblocking pipe with a write deadline.
 
-The supported operation has no model override or selectable permission profile. Requests for other options and commands fail before dispatch. An adapter uses its own configured model. There is no claim to observe its actual identity. The CLI does not substitute another agent or try a different executable type if one is unavailable.
+An optional `--model ID` requires same-session ACP verification before dispatch. Omit it to use the adapter default. See [model negotiation](models.md) for discovery, evidence limits and error codes. No permission profile is selectable. The CLI does not substitute another agent or try a different executable type if one is unavailable.
 
 ## Evidence and replies
 
@@ -33,6 +33,7 @@ A dropped dispatcher process or broken stdout can leave **no receipt**. Map that
 | PERMISSION_DENIED | Delegist cancelled an ACP permission request |
 | AGENT_ERROR | The adapter sent a correlated prompt error and exited 0 or 1 |
 | INCOMPLETE_TURN | Agent returned max_tokens, max_turn_requests or refusal |
+| MODEL_* | Post-launch selection stopped before any prompt attempt. See [specific codes](models.md). |
 | EXECUTION_STATE_UNAVAILABLE | Evidence was insufficient to classify the turn |
 
 ## Reports

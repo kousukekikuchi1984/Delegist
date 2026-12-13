@@ -89,8 +89,7 @@ pub struct Terminal {
 
 #[derive(Deserialize)]
 pub struct RpcError {
-    #[serde(rename = "code")]
-    _code: i64,
+    pub code: i64,
     #[serde(rename = "message")]
     _message: String,
 }

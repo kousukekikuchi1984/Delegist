@@ -46,7 +46,11 @@ pub fn turn(
             line: &mut line,
             evidence: &mut evidence,
         };
-        peer.prompt(cwd, prompt)?;
+        if let Err(error) = peer.prompt(cwd, prompt)
+            && !peer.evidence.model.stopped()
+        {
+            return Err(error);
+        }
 
         // EOF tells stdio adapters to shut down. Drain their remaining output
         // and reject contradictory responses before classifying a completion.
@@ -54,11 +58,15 @@ pub fn turn(
         let deadline = Instant::now() + SHUTDOWN;
         while read_frame(&mut output, &mut line, &mut evidence, Some(deadline))? {
             let frame = Frame::parse(&line).ok_or_else(invalid)?;
-            if frame.method.as_deref() == Some("session/update") && evidence.model.session.is_some()
+            if frame.method.as_deref() == Some("session/update")
+                && evidence.model.session.is_some()
+                && !evidence.model.stopped()
             {
-                let result = evidence
-                    .model
-                    .update(frame.params.ok_or_else(invalid)?, prompt.is_some());
+                let result = evidence.model.update(
+                    frame.params.ok_or_else(invalid)?,
+                    agent,
+                    prompt.is_some(),
+                );
                 if prompt.is_none() {
                     result?
                 }
@@ -136,6 +144,7 @@ impl Peer<'_> {
             self.select(&session.session_id, &wanted)?;
             self.evidence.model.error = None;
         }
+        self.evidence.model.attempted = true;
         let result: Option<Terminal> = self.request(
             2,
             "session/prompt",
@@ -158,7 +167,9 @@ impl Peer<'_> {
             let reply: Option<Box<serde_json::value::RawValue>> =
                 self.request(3, "session/set_config_option", params, None)?;
             let Some(raw) = reply else {
-                self.evidence.model.error = Some(ModelRejected);
+                if !self.evidence.model.stopped() {
+                    self.evidence.model.error = Some(ModelRejected);
+                }
                 return Err(invalid());
             };
             self.evidence.model.error = Some(ModelInvalid);
@@ -187,7 +198,7 @@ impl Peer<'_> {
             if frame.method.as_deref() == Some("session/update") {
                 self.evidence
                     .model
-                    .update(frame.params.ok_or_else(invalid)?, false)?;
+                    .update(frame.params.ok_or_else(invalid)?, self.agent, false)?;
                 self.evidence.model.error = Some(ModelStateUnavailable);
             }
         }
@@ -243,16 +254,13 @@ impl Peer<'_> {
                 }
                 (Some("session/update"), None) => {
                     if self.evidence.model.requested.is_some() && method != "initialize" {
-                        let result = self
-                            .evidence
-                            .model
-                            .update(frame.params.ok_or_else(invalid)?, session.is_some());
+                        let result = self.evidence.model.update(
+                            frame.params.ok_or_else(invalid)?,
+                            self.agent,
+                            session.is_some(),
+                        );
                         if session.is_none() {
                             result?;
-                            if method == "session/set_config_option" {
-                                self.evidence.model.error =
-                                    Some(crate::ErrorCode::ModelStateUnavailable);
-                            }
                         }
                     }
                     if let Some(session) = session {
@@ -264,7 +272,10 @@ impl Peer<'_> {
                 (Some(_), None) => {}
                 (None, Some(reply_id)) if reply_id.as_u64() == Some(id) => {
                     if frame.error.is_some() {
-                        let _: RpcError = decode(frame.error.ok_or_else(invalid)?)?;
+                        let error: RpcError = decode(frame.error.ok_or_else(invalid)?)?;
+                        if method == "session/set_config_option" && error.code == -32601 {
+                            self.evidence.model.error = Some(crate::ErrorCode::ModelUnsupported);
+                        }
                         self.evidence.prompt_error = session.is_some();
                         return Ok(None);
                     }

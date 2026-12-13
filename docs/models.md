@@ -22,7 +22,7 @@ Checksum-verified standalone bundles from scripts/provision-runtime.sh, separate
 | Standard selection | standard in source | standard | standard |
 | Legacy selection | legacy in source | unverified | unverified |
 | Selected acknowledgement | standard in source | standard | standard |
-| Dynamic updates | standard in source | unverified | standard before set reply |
+| Dynamic updates | standard in source | standard in pinned source | standard before set reply |
 | Effective observation | unsupported via hint | adapter-specific SDK keys and last assistant | unsupported via prompt usage |
 | Strict enforcement | unavailable | unavailable | unavailable |
 | Model usage attribution | unsupported | adapter-specific | unsupported |
@@ -32,3 +32,30 @@ All three returned protocolVersion 1. Codex returned -32000 Authentication requi
 Discovery launches trusted code with access to workspace, native configuration and login state. Claude checked authentication. Codex created .codex state. OpenCode created configuration, locks, logs and opencode.db. Restricted networking interfered with setup (including OpenCode ServeError). Network requests and native session persistence are possible. EOF closes the process without promising cleanup of native history. No inference trial was authorized.
 
 For a separate trial, record the exact models result and obtain operator approval for one ID and harmless task. Run once in isolation, retain private acknowledgement evidence, independently verify the task and compare native inference identities and counters for that exact session and scope. Record unavailable evidence or violations and stop even on failure. Proposed next checkpoint is 0.1.0-alpha.3 for additive CLI and report changes, subject to release gates.
+
+## CLI contract
+
+```sh
+delegist models --agent opencode --cwd /workspace
+delegist run --agent opencode --cwd /workspace --model "$EXACT_ID" \
+  --task TASK-123 --prompt-file task.md
+```
+
+Discovery uses the same validated workspace, pinned version, environment and setup deadlines as execution. It creates a fresh session and closes stdin without a prompt. Successful output is a single JSON line up to 16 KiB with agent, adapter_version, source (acp_config_options), selection_supported, current_model, models and complete. A selector adds config_id and total. Each entry has id, name and optionally group and group_name. Treat labels as untrusted. Selection support means an advertised control. The setter may still reject it. Without a selector, support and completeness are false. Setup, transport or malformed catalog errors return a bounded error object and nonzero exit.
+
+The list is a prefix in wire order with at most 64 rows and 14,000 serialized row bytes. Complete means all advertised values in this snapshot fit. An omitted ID proves nothing about availability. Discovery is never cached. Execution checks every option in its own session within the 1 MiB frame bound. IDs are exact nonempty UTF-8 strings up to 256 bytes without control characters. No normalization or provider parsing. Duplicate values, mixed groups and multiple model selectors fail closed.
+
+With an explicit request, an already matching advertised selection needs no setter. Otherwise a single setter must acknowledge the requested value on the same selector. Contradictory updates before dispatch stop the run. Without a request there is no model gate. See [model evidence](worker-usage.md#optional-model-evidence).
+
+Invalid CLI input fails before launch. Model stops below occur after launch and before prompt submission. They retain the existing unknown status, private report and artifact failure precedence. No retries.
+
+| Error | Meaning |
+|---|---|
+| MODEL_UNSUPPORTED | No recognized selector or method not found |
+| MODEL_UNAVAILABLE | Exact ID absent in the session's advertised values |
+| MODEL_INVALID | Malformed or ambiguous configuration |
+| MODEL_REJECTED | Other correlated setter rejection |
+| MODEL_MISMATCH | Acknowledgement or update selected another value |
+| MODEL_STATE_UNAVAILABLE | Interrupted or inconclusive selection exchange |
+
+Initialization or session creation failure can still produce EXECUTION_STATE_UNAVAILABLE. Missing receipts retain their existing meaning.
