@@ -89,8 +89,7 @@ pub struct Terminal {
 
 #[derive(Deserialize)]
 pub struct RpcError {
-    #[serde(rename = "code")]
-    _code: i64,
+    pub code: i64,
     #[serde(rename = "message")]
     _message: String,
 }
@@ -125,6 +124,7 @@ enum Content {
 
 #[derive(Default)]
 pub struct Evidence {
+    pub model: crate::models::State,
     pub bytes: u64,
     pub events: u64,
     pub invalid: bool,

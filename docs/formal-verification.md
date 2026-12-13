@@ -43,3 +43,7 @@ The runner introduces three faults into temporary model variants. Each must prod
 - Treating adapter exit 5 as a local denial violates `postLaunchFailureHasEvidence`.
 
 The [formal verification runner](../formal/README.md) reports the reachable state count, symbolic witnesses, audited induction proofs and rejected mutations.
+
+### Model gate refinement
+
+For an explicit run, sessionReady abstracts acceptance of both the session and the configuration gate. Configuration requests are setup steps with zero prompt attempts. Lean ModelGate excludes discovery, rejection, unequal IDs and contradictory updates from readiness. The Veil submit guard and all post-launch outcome rules are unchanged. A stopped selection has no terminal evidence and remains unknown. Discovery has a separate output contract outside the receipt lifecycle. Rust subprocess tests check the mapping to actual frames. The proofs assume correct parsing and do not constrain the agent's inference behavior.

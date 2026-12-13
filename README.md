@@ -20,6 +20,8 @@ delegist run --agent codex --task TASK-123 \
   --cwd /path/to/workspace --prompt-file /path/to/task.md
 ```
 
+Use `delegist models --agent opencode --cwd /path/to/workspace` for bounded discovery without a prompt. Pass an exact ID with `run --model ID` to require the agent to report that selection before dispatch. [Model negotiation](docs/models.md) explains native side effects and why this cannot guarantee inference identity.
+
 Use `--prompt-file -` for stdin. Copy the [`delegist` Skill directory](skills/delegist) into your orchestrator's skill search path. The launchers are Codex ACP, Claude Code ACP, and OpenCode. The [distribution matrix](docs/distribution.md) covers Linux and macOS, both x86-64 and ARM64. See [compatibility](docs/compatibility.md) for runtime versions and live-agent results.
 
 ```json
