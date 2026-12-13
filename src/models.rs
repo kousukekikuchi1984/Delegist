@@ -1,0 +1,136 @@
+//! Narrow projection of ACP v1 configuration. Never copy arbitrary metadata.
+use crate::Agent;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashSet, io};
+
+pub fn valid(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
+}
+fn require(ok: bool) -> io::Result<()> {
+    ok.then_some(()).ok_or(io::ErrorKind::InvalidData.into())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    #[serde(default, deserialize_with = "options")]
+    config_options: Vec<Config>,
+}
+fn options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Config>, D::Error> {
+    Vec::deserialize(d)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config {
+    id: String,
+    name: String,
+    category: Option<String>,
+    r#type: String,
+    current_value: Value,
+    options: Option<Vec<Item>>,
+}
+#[derive(Deserialize)]
+struct Item {
+    name: String,
+    value: Option<String>,
+    group: Option<String>,
+    options: Option<Vec<Item>>,
+}
+#[derive(Serialize)]
+struct Model {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_name: Option<String>,
+}
+pub struct Catalog {
+    pub config_id: String,
+    pub current: String,
+    models: Vec<Model>,
+}
+impl Snapshot {
+    pub fn catalog(self) -> io::Result<Option<Catalog>> {
+        let mut ids = HashSet::new();
+        let mut found = None;
+        for c in self.config_options {
+            require(ids.insert(c.id.clone()))?;
+            if c.category.as_deref() != Some("model") {
+                continue;
+            }
+            require(found.is_none() && valid(&c.id) && !c.name.is_empty() && c.r#type == "select")?;
+            let Value::String(current) = c.current_value else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            require(valid(&current))?;
+            let items = c.options.ok_or(io::ErrorKind::InvalidData)?;
+            let grouped = items.first().is_some_and(|i| i.group.is_some());
+            let mut groups = HashSet::new();
+            let mut values = HashSet::new();
+            let mut models = vec![];
+            for item in items {
+                let (group, name, entries) = if grouped {
+                    let g = item.group.ok_or(io::ErrorKind::InvalidData)?;
+                    require(
+                        valid(&g)
+                            && groups.insert(g.clone())
+                            && item.value.is_none()
+                            && valid(&item.name),
+                    )?;
+                    (
+                        Some(g),
+                        Some(item.name),
+                        item.options.ok_or(io::ErrorKind::InvalidData)?,
+                    )
+                } else {
+                    (None, None, vec![item])
+                };
+                for entry in entries {
+                    let id = entry.value.ok_or(io::ErrorKind::InvalidData)?;
+                    require(
+                        entry.group.is_none()
+                            && entry.options.is_none()
+                            && valid(&id)
+                            && values.insert(id.clone()),
+                    )?;
+                    models.push(Model {
+                        id,
+                        name: entry.name,
+                        group: group.clone(),
+                        group_name: name.clone(),
+                    });
+                }
+            }
+            found = Some(Catalog {
+                config_id: c.id,
+                current,
+                models,
+            });
+        }
+        Ok(found)
+    }
+}
+pub fn output(agent: Agent, catalog: Option<Catalog>) -> Value {
+    let mut out = json!({"agent":agent,"adapter_version":agent.pinned_version(),"source":"acp_config_options","selection_supported":catalog.is_some(),"current_model":null,"models":[],"complete":false});
+    if let Some(c) = catalog {
+        out["current_model"] = json!(c.current);
+        out["config_id"] = json!(c.config_id);
+        out["total"] = json!(c.models.len());
+        let mut rows = vec![];
+        let mut remaining = 14000;
+        for model in c.models.iter().take(64) {
+            let size = serde_json::to_vec(model).unwrap().len() + 1;
+            if size > remaining {
+                break;
+            }
+            remaining -= size;
+            rows.push(model);
+        }
+        out["complete"] = json!(rows.len() == c.models.len());
+        out["models"] = json!(rows);
+    }
+    out
+}

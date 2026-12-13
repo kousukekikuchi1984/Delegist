@@ -23,7 +23,12 @@ const SETUP: Duration = Duration::from_secs(15);
 const WRITE: Duration = Duration::from_secs(3);
 const SHUTDOWN: Duration = Duration::from_secs(3);
 
-pub fn turn(mut child: Child, cwd: &Path, prompt: &str, agent: Agent) -> (Option<i32>, Evidence) {
+pub fn turn(
+    mut child: Child,
+    cwd: &Path,
+    prompt: Option<&str>,
+    agent: Agent,
+) -> (Option<i32>, Evidence) {
     let mut evidence = Evidence::default();
     let exchange = (|| {
         let mut input = child.stdin.take().expect("ACP stdin is piped");
@@ -73,7 +78,7 @@ struct Peer<'a> {
 }
 
 impl Peer<'_> {
-    fn prompt(&mut self, cwd: &Path, prompt: &str) -> io::Result<()> {
+    fn prompt(&mut self, cwd: &Path, prompt: Option<&str>) -> io::Result<()> {
         let init: Init = self
             .request(
                 0,
@@ -93,7 +98,7 @@ impl Peer<'_> {
             return Err(invalid());
         }
 
-        let session: Session = self
+        let raw: Box<serde_json::value::RawValue> = self
             .request(
                 1,
                 "session/new",
@@ -101,10 +106,15 @@ impl Peer<'_> {
                 None,
             )?
             .ok_or_else(invalid)?;
+        let session: Session = decode(&raw)?;
         if session.session_id.is_empty() || session.session_id.len() > 256 {
             return Err(invalid());
         }
 
+        let Some(prompt) = prompt else {
+            self.evidence.catalog = decode::<crate::models::Snapshot>(&raw)?.catalog()?;
+            return Ok(());
+        };
         let result: Option<Terminal> = self.request(
             2,
             "session/prompt",
