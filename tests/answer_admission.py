@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Host-side admission and answer-acceptance checks (no real inference)."""
+"""Exercise the reference host's output admission and verifier with a mock CLI."""
 
 import json
-import os
-import stat
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -11,230 +10,160 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
-from orchestrator import (  # noqa: E402
-    admission_error,
-    answer_metadata,
-    artifact_root,
-    extract_answer,
-    verify_artifact,
-)
-
-
-class Args:
-    require_output = "execution"
-    artifact_path = None
-    answer_channel = "report-preview"
-
-
-def fake_delegist(path: Path, receipt: dict, *, exit_code=0):
-    payload = json.dumps(receipt, separators=(",", ":"))
-    path.write_text(
-        "#!/bin/sh\n"
-        f"printf '%s\\n' '{payload}'\n"
-        f"exit {exit_code}\n"
-    )
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-
-
-def run_host(home: Path, work: Path, delegist: Path, prompt: Path, verify: Path, *extra):
-    env = os.environ.copy()
-    env["HOME"] = str(home)
-    # Keep PATH minimal but include python/sh for the fake delegist.
-    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + "/usr/bin:/bin"
-    return subprocess.run(
-        [sys.executable, str(ROOT / "examples/orchestrator.py"),
-         "--delegist", str(delegist), "--agent", "codex", "--task", "T-1",
-         "--cwd", str(work), "--prompt", str(prompt), "--verify", str(verify), *extra],
-        env=env, capture_output=True, text=True,
-    )
-
-
-def write_report(home: Path, ident: str, **fields):
-    report = {
-        "version": 1,
-        "agent": "codex",
-        "task": "T-1",
-        "status": "completed",
-        "error": None,
-        "acpx_exit": 0,
-        "upstream_bytes": 1,
-        "events": 1,
-        "invalid_stream": False,
-        "stop_reason": "end_turn",
-        "untrusted_text_prefix": "",
-        "text_truncated": False,
-        "task_verified": False,
-    }
-    report.update(fields)
-    root = artifact_root(home)
-    path = root / ident / "report.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report))
-    return path
+from orchestrator import artifact_root  # noqa: E402
 
 
 def main():
     with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        home = base / "home"
-        work = base / "work"
+        base = Path(td).resolve()
+        home, work = base / "home", base / "work"
         home.mkdir()
         work.mkdir()
-        prompt = base / "prompt.txt"
-        prompt.write_text("answer")
-        verify = base / "verify.sh"
-        verify.write_text("#!/bin/sh\nexit 0\n")
-        verify.chmod(0o755)
-        delegist = base / "delegist"
         ident = "exec-Ab12Cd34Ef56"
-        receipt = {"status": "completed", "id": ident, "exit_code": 0, "report": f"{ident}/report.json"}
+        report = artifact_root(home) / ident / "report.json"
+        report.parent.mkdir(parents=True)
+        receipt = {"status": "completed", "id": ident, "exit_code": 0,
+                   "report": f"{ident}/report.json"}
+        prompt = base / "prompt"
+        prompt.write_text("answer")
+        dispatch = base / "dispatches"
+        captured = base / "verifier-input"
+        verdict = base / "verdict"
+        verifier = base / "verify"
+        verifier.write_text(
+            '#!/bin/sh\nset -e\n'
+            'cat >> "$CAPTURED"\n'
+            'exit "$(cat "$VERDICT")"\n'
+        )
+        verifier.chmod(0o700)
+        delegist = base / "delegist"
 
-        # Pre-dispatch rejection: complete answer but unavailable channel.
-        marker = base / "marker"
-        counting = base / "counting-delegist"
-        payload = json.dumps(receipt, separators=(",", ":"))
-        counting.write_text(f"#!/bin/sh\necho x > {marker}\nprintf '%s\\n' '{payload}'\nexit 0\n")
-        counting.chmod(0o755)
-        r = run_host(home, work, counting, prompt, verify, "--require-output", "complete-answer", "--answer-channel", "none")
-        assert r.returncode == 2
-        out = json.loads(r.stdout)
-        assert out["dispatch_attempted"] is False
-        assert out["error"] == "UNAVAILABLE_OUTPUT_CHANNEL"
-        assert not marker.exists(), "worker launched after definitive admission rejection"
+        def worker(reply=receipt, code=0, action=""):
+            delegist.write_text(
+                '#!/bin/sh\nset -e\n'
+                'echo run >> "$DISPATCH"\n'
+                f'{action}\n'
+                f'printf "%s\\n" {shlex.quote(json.dumps(reply))}\n'
+                f'exit {code}\n'
+            )
+            delegist.chmod(0o700)
 
-        # Short answer / complete answer unavailable channel also rejected pre-dispatch.
-        a = Args(); a.require_output = "short-answer"; a.answer_channel = "none"
-        assert admission_error(a) == "UNAVAILABLE_OUTPUT_CHANNEL"
+        def write_report(text="valid answer", **overrides):
+            fields = {"version": 2, "agent": "codex", "task": "T-1", "status": "completed",
+                      "error": None, "adapter_exit": 0, "events": 1, "invalid_stream": False,
+                      "stop_reason": "end_turn", "untrusted_text_prefix": text,
+                      "text_truncated": False, "task_verified": False}
+            report.write_text(json.dumps({**fields, **overrides}))
 
-        # Complete short answer.
-        fake_delegist(delegist, receipt)
-        write_report(home, ident, untrusted_text_prefix="ok", text_truncated=False)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        assert r.returncode == 0, r.stdout + r.stderr
-        out = json.loads(r.stdout)
-        assert out["execution_status"] == "completed"
-        assert out["acceptance"] == "accepted"
-        assert out["answer_available"] is True
+        def run(mode, *args, code=0, reason=None, stdin=None, reject=False, launch=True):
+            dispatch.unlink(missing_ok=True)
+            captured.unlink(missing_ok=True)
+            verdict.write_text("1" if reject else "0")
+            result = subprocess.run(
+                [sys.executable, ROOT / "examples/orchestrator.py", "--delegist", delegist,
+                 "--agent", "codex", "--task", "T-1", "--cwd", work, "--prompt", prompt,
+                 "--verify", verifier, "--require-output", mode, *args],
+                env={"HOME": str(home), "PATH": "/usr/bin:/bin", "DISPATCH": str(dispatch),
+                     "VERDICT": str(verdict), "CAPTURED": str(captured)},
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+            )
+            assert not result.stderr and result.returncode == code, result
+            out = json.loads(result.stdout)
+            assert (captured.read_bytes() if captured.exists() else None) == stdin, out
+            if not launch:
+                assert not dispatch.exists(), "worker launched after admission rejection"
+                assert out["dispatch_attempted"] is False and out["error"] == reason, out
+                return
+            assert dispatch.read_bytes() == b"run\n", "expected one dispatch without retries"
+            assert out["execution_status"] == ("unknown" if code == 2 else "completed"), out
+            assert out["acceptance"] == ("accepted", "rejected", "not_accepted")[code], out
+            if reason:
+                assert out["acceptance_reason"] == reason, out
+            return out
 
-        # Exactly-at-boundary answer (1024 bytes UTF-8).
-        boundary = "a" * 1024
-        write_report(home, ident, untrusted_text_prefix=boundary, text_truncated=False)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 0 and out["acceptance"] == "accepted"
-        assert out["answer_bytes"] == 1024
+        worker()
+        for mode in ("short-answer", "complete-answer"):
+            run(mode, "--answer-channel", "none", launch=False, code=2,
+                reason="UNAVAILABLE_OUTPUT_CHANNEL")
+            for size in ("0", "-1", "1025"):
+                run(mode, "--required-answer-bytes", size, launch=False,
+                    code=2, reason="INVALID_ANSWER_SIZE")
+            for answer in ("  exact 終\n", "終" * 341, "終" * 341 + "a"):
+                data = answer.encode()
+                write_report(answer)
+                out = run(mode, "--required-answer-bytes", str(len(data)), stdin=data)
+                assert out["answer_available"] is True and out["answer_bytes"] == len(data)
+                assert out["verified"] is True and answer not in out.values()
+            out = run(mode, stdin=data, reject=True, code=1, reason="VERIFIER_REJECTED")
+            assert out["verified"] is False
+            write_report("a")
+            run(mode, "--required-answer-bytes", "2", code=1, reason="INSUFFICIENT_ANSWER")
+            write_report("a" * 1024, text_truncated=True)
+            out = run(mode, code=1, reason="TRUNCATED_ANSWER")
+            assert out["answer_available"] is False
+            write_report("  ")
+            run(mode, code=1, reason="MISSING_ANSWER")
 
-        # UTF-8 multibyte boundary: 341 chars of "終" is 1023 bytes; valid.
-        multibyte = "終" * 341
-        assert len(multibyte.encode("utf-8")) == 1023
-        write_report(home, ident, untrusted_text_prefix=multibyte, text_truncated=False)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 0 and out["acceptance"] == "accepted"
+        # A valid-looking answer must never override missing or contradictory evidence.
+        report.unlink()
+        run("complete-answer", code=1, reason="UNREADABLE_REPORT")
+        write_report()
+        valid = report.read_bytes()
+        for raw in (b"{", b"[]", b"null", b"\xff", b" " * 8193 + valid,
+                    b'{"status":"failed",' + valid[1:],
+                    b'{"untrusted_text_prefix":"other",' + valid[1:]):
+            report.write_bytes(raw)
+            run("complete-answer", code=1, reason="UNREADABLE_REPORT")
+        for key in ("task", "invalid_stream", "error", "stop_reason", "text_truncated"):
+            fields = json.loads(valid)
+            del fields[key]
+            report.write_text(json.dumps(fields))
+            run("complete-answer", code=1, reason="UNREADABLE_REPORT")
+        for bad in ({"task": "T-2"}, {"invalid_stream": True}, {"invalid_stream": 0},
+                    {"stop_reason": "refusal"}, {"error": "AGENT_ERROR"},
+                    {"version": 1}, {"version": 2.0}, {"status": "failed"},
+                    {"agent": "claude"}, {"text_truncated": 0},
+                    {"untrusted_text_prefix": []}, {"untrusted_text_prefix": "a" * 1025},
+                    {"untrusted_text_prefix": "\ud800"}):
+            write_report(**bad)
+            run("short-answer", code=1, reason="UNREADABLE_REPORT")
 
-        # Over-boundary/truncated answer: execution completed, acceptance rejected.
-        write_report(home, ident, untrusted_text_prefix="a" * 1024, text_truncated=True)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 1
-        assert out["execution_status"] == "completed"
-        assert out["acceptance"] == "rejected"
-        assert out["acceptance_reason"] == "TRUNCATED_ANSWER"
-        assert out["answer_available"] is False
+        write_report()
+        worker({"status": "unknown", "id": ident, "error": "EXECUTION_STATE_UNAVAILABLE",
+                "report": receipt["report"]}, code=2)
+        run("complete-answer", code=2, reason="EXECUTION_NOT_COMPLETED")
 
-        # Missing answer.
-        write_report(home, ident, untrusted_text_prefix="   ", text_truncated=False)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "short-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 1 and out["acceptance_reason"] == "MISSING_ANSWER"
+        worker()
+        run("artifact", launch=False, code=2, reason="MISSING_ARTIFACT_PATH")
+        folder = work / "nested"
+        folder.mkdir()
+        artifact = folder / "answer"
+        parent_link = work / "linked"
+        parent_link.symlink_to(folder)
+        leaf_link = work / "leaf"
+        leaf_link.symlink_to(prompt)
+        for path in ("relative", prompt, work / ".." / "prompt", parent_link / "answer", leaf_link):
+            run("artifact", "--artifact-path", path, launch=False, code=2,
+                reason="INVALID_ARTIFACT_PATH")
 
-        # Missing report.
-        (artifact_root(home) / ident / "report.json").unlink()
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 1
-        assert out["execution_status"] == "completed"
-        assert out["acceptance"] == "rejected"
-        assert out["acceptance_reason"] == "UNREADABLE_REPORT"
+        def check_artifact(**options):
+            return run("artifact", "--artifact-path", artifact, **options)
 
-        # Invalid report.
-        (artifact_root(home) / ident).mkdir(parents=True, exist_ok=True)
-        (artifact_root(home) / ident / "report.json").write_text("{")
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 1 and out["acceptance_reason"] == "UNREADABLE_REPORT"
+        check_artifact(code=1, reason="INVALID_ARTIFACT")
+        for invalid in (b"", b"\xff", b"a" * 65537):
+            artifact.write_bytes(invalid)
+            check_artifact(code=1, reason="INVALID_ARTIFACT")
+        content = "結果\n".encode() + b" " * 65529
+        assert len(content) == 65536
+        artifact.write_bytes(content)
+        for reject in (False, True):
+            out = check_artifact(stdin=content, reject=reject, code=int(reject),
+                                 reason="VERIFIER_REJECTED" if reject else None)
+            assert out["artifact_verified"] is (not reject) and out["verified"] is (not reject)
 
-        # Unknown execution: no automatic retry / not accepted.
-        unknown = {"status": "unknown", "id": ident, "error": "EXECUTION_STATE_UNAVAILABLE", "report": f"{ident}/report.json"}
-        fake_delegist(delegist, unknown, exit_code=2)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "complete-answer")
-        out = json.loads(r.stdout)
-        assert r.returncode == 2
-        assert out["execution_status"] == "unknown"
-        assert out["acceptance"] == "not_accepted"
-        assert out["acceptance_reason"] == "EXECUTION_NOT_COMPLETED"
-
-        # Artifact mode: missing artifact path pre-dispatch rejection.
-        fake_delegist(delegist, receipt)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "artifact")
-        out = json.loads(r.stdout)
-        assert r.returncode == 2 and out["dispatch_attempted"] is False
-        assert out["error"] == "MISSING_ARTIFACT_PATH"
-
-        # Missing artifact after completed execution.
-        artifact = work / "out.txt"
-        if artifact.exists():
-            artifact.unlink()
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "artifact", "--artifact-path", str(artifact))
-        out = json.loads(r.stdout)
-        assert r.returncode == 1
-        assert out["execution_status"] == "completed"
-        assert out["acceptance"] == "rejected"
-        assert out["acceptance_reason"] == "INVALID_ARTIFACT"
-
-        # Rejected artifact (symlink).
-        real = base / "real.txt"
-        real.write_text("ok")
-        link = work / "link.txt"
-        link.symlink_to(real)
-        r = run_host(home, work, delegist, prompt, verify, "--require-output", "artifact", "--artifact-path", str(link))
-        out = json.loads(r.stdout)
-        assert r.returncode == 1 and out["acceptance"] == "rejected"
-
-        # Valid independently verified artifact.
-        good = work / "result.txt"
-        good.write_text("result\n")
-        ok_verify = base / "ok-verify.sh"
-        ok_verify.write_text("#!/bin/sh\nexit 0\n")
-        ok_verify.chmod(0o755)
-        r = run_host(home, work, delegist, prompt, ok_verify, "--require-output", "artifact", "--artifact-path", str(good))
-        out = json.loads(r.stdout)
-        assert r.returncode == 0
-        assert out["execution_status"] == "completed"
-        assert out["acceptance"] == "accepted"
-        assert out["artifact_verified"] is True
-        assert out["verified"] is True
-
-        # Verifier rejects artifact.
-        bad_verify = base / "bad-verify.sh"
-        bad_verify.write_text("#!/bin/sh\nexit 1\n")
-        bad_verify.chmod(0o755)
-        r = run_host(home, work, delegist, prompt, bad_verify, "--require-output", "artifact", "--artifact-path", str(good))
-        out = json.loads(r.stdout)
-        assert r.returncode == 1
-        assert out["execution_status"] == "completed"
-        assert out["acceptance"] == "rejected"
-        assert out["acceptance_reason"] == "VERIFIER_REJECTED"
-
-        # Direct function checks for UTF-8 boundary and over-boundary metadata.
-        meta = answer_metadata({"untrusted_text_prefix": "終" * 341, "text_truncated": False})
-        assert len(meta["untrusted_text_prefix"].encode()) == 1023
-        try:
-            answer_metadata({"untrusted_text_prefix": "x" * 1025, "text_truncated": False})
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("oversized prefix accepted")
+        # A worker can replace an admitted parent with a link even inside the workspace.
+        worker(action=f"cd {shlex.quote(str(work))}\nmv nested moved\nln -s moved nested")
+        check_artifact(code=1, reason="INVALID_ARTIFACT")
 
     print("answer admission: ok")
 
