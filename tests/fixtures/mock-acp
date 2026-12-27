@@ -122,8 +122,23 @@ with open("child-lease", "w") as lease:
             assert time.monotonic() < deadline
             time.sleep(0.02)
         os.kill(os.getpid(), signal.SIGTERM)
-    if operation == "interruption-after-write":
-        (work / "fixture-side-effect").write_text("synthetic change\n")
+    if operation in ("interruption-after-write", "crash-after-write",
+                     "shutdown-timeout", "orchestrator-interruption"):
+        with (work / "fixture-side-effect").open("a") as marker:
+            marker.write("synthetic change\n")
+        if operation == "crash-after-write":
+            os.kill(os.getpid(), signal.SIGTERM)
+        if operation == "shutdown-timeout":
+            emit(native_prompt_stdout("short"))
+            time.sleep(15)  # exceeds Delegist's post-terminal shutdown deadline
+            sys.exit(0)
+        if operation == "orchestrator-interruption":
+            import fcntl
+            with (work / "child-lease").open("w") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                (work / "child-ready").touch()
+                time.sleep(15)  # bounded even if the supervisor dies
+            sys.exit(1)
         emit(native_prompt_stdout("interrupted"))
         sys.exit(0)
     if operation == "post-launch-failure":

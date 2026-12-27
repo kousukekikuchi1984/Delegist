@@ -25,6 +25,8 @@ NATIVE = {
     "missing-adapter": (1, "AGENT_UNAVAILABLE"),
     "unsupported-version": (1, "UNSUPPORTED_VERSION"),
     "post-launch-failure": (1, "AGENT_ERROR"),
+    "crash-after-write": (2, "EXECUTION_STATE_UNAVAILABLE"),
+    "shutdown-timeout": (2, "EXECUTION_STATE_UNAVAILABLE"),
     "interruption-after-write": (2, "EXECUTION_STATE_UNAVAILABLE"),
     "report-persistence": (2, "ARTIFACT_UNAVAILABLE"),
     "permission-denial": (1, "PERMISSION_DENIED"),
@@ -63,6 +65,56 @@ def capped_file():
     resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
 
 
+def contain(group, work):
+    with (work / "child-lease").open("r+") as lease:
+        def released():
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+        require(not released(), "descendant was not alive after parent exit")
+        os.killpg(group, signal.SIGKILL)
+        wait_until(released)
+    return "fixture-descendant-lease-released"
+
+
+def interrupt_host(binary, work, home, tools, env, prompt):
+    verifier = tools / "verify"
+    verifier.write_text('#!/bin/sh\n: > "./verifier-ran"\n')
+    verifier.chmod(0o700)
+    command = [sys.executable, ROOT / "examples/orchestrator.py", "--delegist", binary,
+               "--agent", "codex", "--task", "orchestrator-interruption",
+               "--cwd", work, "--prompt", prompt, "--verify", verifier]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=env, start_new_session=True) as host:
+        try:
+            wait_until((work / "child-ready").exists)
+            host.terminate()  # initially signal only the orchestrator
+            require(host.wait(timeout=4) == -signal.SIGTERM, "host was not interrupted")
+            containment = contain(host.pid, work)
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.killpg(host.pid, signal.SIGKILL)
+            raise
+        raw, err = host.communicate(timeout=4)
+        require(not raw and not err and not (work / "verifier-ran").exists(),
+                "unexpected host output or acceptance")
+    # Reconcile only this fresh fixture HOME. Never infer a receipt from a path.
+    reports = list(artifact_root(home).glob("exec-*/report.json"))
+    require(len(reports) == 1 and reports[0].stat().st_size == 0,
+            "expected one unfinished report")
+    require((work / "prompt-observed").read_bytes() == b"\n"
+            and (work / "fixture-side-effect").read_text() == "synthetic change\n",
+            "expected one dispatch and one effect")
+    return {"path": "interrupted-reference-host", "execution": "unknown",
+            "error": "UNREADABLE_RECEIPT", "receipt_bytes": None, "receipt_valid": False,
+            "dispatch_exit_code": None, "host_exit_code": host.returncode, "acceptance": None,
+            "observed_prompts": 1, "containment": containment, "side_effect_marker": True,
+            "unfinished_reports": 1, "reconciliation_required": True}
+
+
 def run_native(case, binary, work, home, tools, env):
     from shutil import copyfile
 
@@ -77,6 +129,8 @@ def run_native(case, binary, work, home, tools, env):
         launcher(tools / "codex-acp", [sys.executable, "-B", peer])
     prompt = work.parent / "prompt.txt"
     prompt.write_text(f"ops:{case}")
+    if case == "orchestrator-interruption":
+        return interrupt_host(binary, work, home, tools, env, prompt)
     command = [binary, "run", "--agent", "codex", "--task", case, "--cwd", work,
                "--prompt-file", prompt]
     containment_killed = False
@@ -108,33 +162,19 @@ def run_native(case, binary, work, home, tools, env):
                 if expected:
                     require(receipt["report"] == f'{receipt["id"]}/report.json',
                             "incorrect report reference")
-                    report_metadata(reports, receipt["id"])
-            if case == "interruption-after-write":
+                    metadata = report_metadata(reports, receipt["id"])
+                    if case == "shutdown-timeout":
+                        require(metadata["stop_reason"] == "end_turn" and metadata["invalid_stream"],
+                                "shutdown deadline did not follow terminal response")
+            if case in ("interruption-after-write", "crash-after-write", "shutdown-timeout"):
                 require((work / "fixture-side-effect").read_text() == "synthetic change\n",
                         "interruption did not follow a write")
             if case == "permission-denial":
                 require((work / "denial-observed").is_file(), "peer did not observe denial")
             containment = None
             if case == "containment":
-                with (work / "child-lease").open("r+") as lease:
-                    try:
-                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        pass
-                    else:
-                        raise RuntimeError("descendant was not alive after the adapter exit")
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    containment_killed = True
-
-                    def released():
-                        try:
-                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            return False
-                        return True
-
-                    wait_until(released)
-                containment = "fixture-descendant-lease-released"
+                containment = contain(proc.pid, work)
+                containment_killed = True
             verdict = None
             if status == "completed":
                 capture, answer = tools / "receipt", tools / "answer"
@@ -187,18 +227,19 @@ def run_host(case, work, tools, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--delegist", type=Path, required=True)
-    parser.add_argument("--case", choices=[*NATIVE, *HOST], action="append")
+    cases = [*NATIVE, "orchestrator-interruption", *HOST]
+    parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
     binary = args.delegist.resolve(strict=True)
     require(subprocess.check_output([binary, "--version"], timeout=5).strip()
             == b"delegist 0.1.0-alpha.2", "use a trusted alpha.2 executable")
-    for case in args.case or [*NATIVE, *HOST]:
+    for case in args.case or cases:
         with tempfile.TemporaryDirectory(prefix="delegist-operational-") as temp:
             work, home, tools = (Path(temp) / name for name in ("workspace", "home", "bin"))
             for path in (work, home, tools):
                 path.mkdir(mode=0o700)
             env = {"HOME": str(home), "PATH": str(tools), "PYTHONDONTWRITEBYTECODE": "1"}
-            outcome = (run_native(case, binary, work, home, tools, env) if case in NATIVE
+            outcome = (run_native(case, binary, work, home, tools, env) if case not in HOST
                        else run_host(case, work, tools, env))
             print(json.dumps({"case": case, "fixture_verified": True, **outcome}), flush=True)
 
