@@ -68,3 +68,20 @@ Explicit runs can add version 1 `model_selection` to the private version 2 repor
 `requested` preserves the caller ID. `selected_before` is the last valid configuration read before the prompt attempt or stop, and `dispatch_attempted` records whether Delegist reached the prompt send path. `selected_after` is the latest post-dispatch configuration notification, null without a reading. `selection_changed` retains evidence of a different or withdrawn selection even if later restored.
 
 `effective` and `effective_source` can record the [pinned Claude last assistant label](https://github.com/agentclientprotocol/claude-agent-acp/blob/e03a7ec/src/v1/acp-agent.ts#L4067-L4074) from a same-session usage_update. It covers only that observation. The exact-ID policy records `violation` on a differing assistant label and retains `first_effective_mismatch`. Selection aliases and native labels can differ, so an ID discrepancy alone cannot diagnose upstream substitution. Otherwise `compliance` stays `unverified`, even with a matching label. `strict_enforcement` is false. A changed configuration alone is no evidence of effective inference. Neither model evidence nor a completed receipt accepts a task. No model label changes attribution or scope of token counts.
+
+## Saved evidence for a host
+
+Read either projection or both from the same saved capture. This command does not launch a worker.
+
+```sh
+python3 benchmarks/operational/receipt.py "$RECEIPT" "$DELEGIST_EXIT" \
+  --report-root "$REPORT_ROOT" --model-selection --usage
+```
+
+The reader checks the receipt and exit, reads at most 8 KiB plus one overflow byte, rejects duplicate keys, and checks the parent report version, agent and status for each extension. It recognizes only the pinned usage versions in the table above. A missing extension returns null. A budget marker preserves the recorded omission and any violation flag. A malformed requested field yields null, a corresponding `model_selection_error` or `usage_error`, and reader exit 2. An independently valid sibling remains readable. Reader failure never changes the captured execution status. Keep the original receipt, exit, task, expected agent, exact requested ID, private report directory and execution ID bound in host-owned storage. Validation cannot authenticate a replaced report.
+
+- **Factorist** can record execution, model policy and independent artifact acceptance separately. Compare `requested` against the original request. A dispatched explicit request must match `selected_before`. A changed selection or exact-label violation warrants review, even on completion. Missing, omitted and unverified evidence cannot satisfy a requirement for proof of every inference. With that requirement, withhold approval pending independently correlated evidence. Reconcile effects before considering a new execution.
+- **Allocist** can price only attributable counters with compatible scope, version and billing units. Keep an unavailable cost null. Use Claude SDK keys only for their own rows. Neither an ACP selection, an assistant label nor a Codex hint identifies the model responsible for a prompt total. A partial OpenCode message cannot establish total spend.
+- **Contextist** can retain an authorized trace reference and status. Keep model labels, counters, answer text and report paths private by default. Retrieve the minimum requested evidence under the host's access policy.
+
+These are host integration recommendations. The CLI, execution receipt and private writer are unchanged.
