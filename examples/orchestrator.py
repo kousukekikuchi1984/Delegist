@@ -178,6 +178,9 @@ def usage_metadata(report, *, status=None):
         elif reasoning is not None and (adapter == "claude-agent-acp" or
                                         (components[-1] is not None and reasoning > components[-1])):
             raise ValueError("invalid reasoning subset")
+        elif components[-1] is None:
+            # Reasoning bounds missing inclusive output, which stays unknown.
+            components.append(reasoning)
         subtotal = sum(x for x in components if x is not None)
         if (all(x is None for x in counts.values()) or subtotal >= 2**53
                 or (adapter == "claude-agent-acp" and total == 0)

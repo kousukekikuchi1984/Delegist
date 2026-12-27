@@ -330,3 +330,14 @@ for line in sys.stdin:
         source.write_text(json.dumps(report | change))
         data = inspect_saved(both, 2)
         assert data["worker_usage"] is data["model_selection"] is None
+
+    # Missing inclusive output can cover more than the known reasoning subset.
+    prompt = worker_usage["prompt_usage"]
+    for total, code in ((10, 2), (12, 0), (15, 0)):
+        counts = dict(input_tokens=9, output_tokens=None, cached_input_tokens=0,
+                      cache_write_tokens=0, reasoning_tokens=3, total_tokens=total)
+        partial = worker_usage | {"completeness": "partial", "prompt_usage": prompt | {"counts": counts}}
+        source.write_text(json.dumps({"version": 2, "status": "completed", "agent": "codex",
+                                      "worker_usage": partial}))
+        data = inspect_saved(["--usage"], code)
+        assert data["worker_usage"] == (partial if code == 0 else None)

@@ -717,6 +717,8 @@ fn optional_telemetry_never_changes_outcomes_or_accepts_conflicting_counters() {
         json!({"inputTokens":9007199254740991_u64,"outputTokens":1}),
         json!({"inputTokens":100,"cachedReadTokens":80,"outputTokens":5,"totalTokens":105}),
         json!({"outputTokens":4,"thoughtTokens":5}),
+        json!({"inputTokens":9,"thoughtTokens":3,"totalTokens":10}),
+        json!({"inputTokens":9007199254740991_u64,"thoughtTokens":1}),
         json!("invalid optional metadata"),
     ] {
         let (code, receipt, report, _) =
@@ -725,6 +727,25 @@ fn optional_telemetry_never_changes_outcomes_or_accepts_conflicting_counters() {
         assert_eq!(receipt["status"], "completed");
         assert_eq!(report["worker_usage"]["invalid_metadata"], true);
         assert!(report["worker_usage"]["prompt_usage"].is_null());
+    }
+    for total in [12, 15] {
+        let (code, receipt, report, _) = codex_usage(
+            json!({"stopReason":"end_turn","usage":{
+                "inputTokens":9,"cachedReadTokens":0,"cachedWriteTokens":0,
+                "thoughtTokens":3,"totalTokens":total
+            }}),
+            &[],
+            0,
+        );
+        assert_eq!(code, 0);
+        assert_eq!(receipt["status"], "completed");
+        let usage = &report["worker_usage"];
+        assert_eq!(usage["completeness"], "partial");
+        assert_eq!(usage["invalid_metadata"], false);
+        let counts = &usage["prompt_usage"]["counts"];
+        assert_eq!(counts["total_tokens"], total);
+        assert_eq!(counts["reasoning_tokens"], 3);
+        assert!(counts["output_tokens"].is_null());
     }
     for (stop, child, expected, status) in [
         ("end_turn", 0, 0, "completed"),
