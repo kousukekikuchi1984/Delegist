@@ -262,7 +262,131 @@ def parse_receipt(data, returncode):
     return reply, ident
 
 
+ANSWER_MODES = ("short-answer", "complete-answer")
+
+
+def artifact_bytes(cwd, path, *, preflight=False):
+    # The host owns the workspace root. Walk untrusted descendants relative
+    # to open directories so a rename cannot redirect the next component.
+    relative = path.relative_to(cwd.absolute())
+    if not relative.parts or ".." in relative.parts:
+        raise ValueError("invalid artifact path")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    directory = os.open(cwd, flags | os.O_DIRECTORY)
+    try:
+        for part in relative.parts[:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        if preflight:
+            info = os.stat(relative.name, dir_fd=directory, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("invalid artifact type")
+            return
+        fd = os.open(relative.name, flags, dir_fd=directory)
+    except FileNotFoundError:
+        if preflight:
+            return  # A worker may create a new file or its parent directory.
+        raise
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+            raise ValueError("invalid artifact")
+        data = stream.read(65537)
+    if len(data) != info.st_size:
+        raise ValueError("artifact size changed")
+    data.decode("utf-8")
+    return data
+
+
+def admission_error(a):
+    if a.require_output in ANSWER_MODES and a.answer_channel == "none":
+        return "UNAVAILABLE_OUTPUT_CHANNEL"
+    if a.required_answer_bytes is not None and (
+        a.require_output not in ANSWER_MODES or not 1 <= a.required_answer_bytes <= 1024
+    ):
+        return "INVALID_ANSWER_SIZE"
+    if a.require_output == "artifact":
+        if a.artifact_path is None:
+            return "MISSING_ARTIFACT_PATH"
+        try:
+            artifact_bytes(a.cwd, a.artifact_path, preflight=True)
+        except (OSError, ValueError):
+            return "INVALID_ARTIFACT_PATH"
+    return None
+
+
+def read_answer(a, ident):
+    try:
+        root = artifact_root(Path.home(), os.environ.get("XDG_DATA_HOME"))
+        report = read_report(root, ident, usage=True)  # Reject duplicate keys.
+        text = report["untrusted_text_prefix"]
+        if (type(report["version"]) is not int or report["version"] != 2
+                or report["status"] != "completed" or report["agent"] != a.agent
+                or report["task"] != a.task or report["error"] is not None
+                or type(report["adapter_exit"]) is not int or report["adapter_exit"] != 0
+                or report["invalid_stream"] is not False or report["stop_reason"] != "end_turn"
+                or not isinstance(text, str) or type(report["text_truncated"]) is not bool):
+            raise ValueError
+        data = text.encode("utf-8")
+        if len(data) > 1024:
+            raise ValueError
+    except (KeyError, OSError, TypeError, ValueError):
+        return None, "UNREADABLE_REPORT"
+    if report["text_truncated"]:
+        return None, "TRUNCATED_ANSWER"
+    if not text.strip():
+        return None, "MISSING_ANSWER"
+    if a.required_answer_bytes is not None and len(data) < a.required_answer_bytes:
+        return None, "INSUFFICIENT_ANSWER"
+    return data, None
+
+
+async def verify_output(a, ident):
+    result = {"id": ident, "execution_status": "completed"}
+    if a.require_output == "artifact":
+        try:
+            data, reason = artifact_bytes(a.cwd, a.artifact_path), None
+        except (OSError, ValueError):
+            data, reason = None, "INVALID_ARTIFACT"
+    else:
+        data, reason = read_answer(a, ident)
+        result["answer_available"] = data is not None
+        if data is not None:
+            result["answer_bytes"] = len(data)
+
+    passed = False
+    if data is not None:
+        try:
+            verifier = await asyncio.create_subprocess_exec(
+                str(a.verify.resolve()), cwd=a.cwd, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await verifier.communicate(data)
+            passed = verifier.returncode == 0
+        except (OSError, RuntimeError, ValueError):
+            pass
+        if not passed:
+            reason = "VERIFIER_REJECTED"
+    result["verified"] = passed
+    if a.require_output == "artifact":
+        result["artifact_verified"] = passed
+    result["acceptance"] = "accepted" if passed else "rejected"
+    if reason:
+        result["acceptance_reason"] = reason
+    print(json.dumps(result, separators=(",", ":")))
+    return 0 if passed else 1
+
+
 async def run(a):
+    rejection = admission_error(a)
+    if rejection:
+        print(json.dumps({"status": "rejected", "error": rejection, "dispatch_attempted": False},
+                         separators=(",", ":")))
+        return 2
+
     # The host can service other tasks while the OS delivers process completion.
     child = await asyncio.create_subprocess_exec(
         a.delegist,
@@ -303,8 +427,13 @@ async def run(a):
     elif a.usage:
         print('{"worker_usage":null}', file=sys.stderr)
     if child.returncode:
+        if a.require_output != "execution":
+            reply.update(execution_status=reply["status"], acceptance="not_accepted",
+                         acceptance_reason="EXECUTION_NOT_COMPLETED")
         print(json.dumps(reply, separators=(",", ":")))
         return child.returncode
+    if a.require_output != "execution":
+        return await verify_output(a, ident)
     # Provision the verifier outside the worktree. Its assertions and any isolation
     # requirements are the host's responsibility. Never execute a returned command.
     verifier = await asyncio.create_subprocess_exec(
@@ -335,4 +464,8 @@ if __name__ == "__main__":
     )
     p.add_argument("--diagnostics", action="store_true")
     p.add_argument("--usage", action="store_true", help="Read bounded worker usage explicitly")
+    p.add_argument("--require-output", choices=("execution", *ANSWER_MODES, "artifact"), default="execution")
+    p.add_argument("--answer-channel", choices=("report-preview", "none"), default="report-preview")
+    p.add_argument("--required-answer-bytes", type=int, help="Minimum required UTF-8 answer size")
+    p.add_argument("--artifact-path", type=Path, help="Absolute file path under the trusted workspace")
     sys.exit(asyncio.run(run(p.parse_args())))
