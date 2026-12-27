@@ -50,7 +50,9 @@ impl Counts {
             cached,
             write,
             output,
-            if separate_reasoning {
+            // Inclusive reasoning still bounds missing output from below.
+            // Keep output absent so a larger reported total remains possible.
+            if separate_reasoning || output.is_none() {
                 reasoning
             } else {
                 Some(0)

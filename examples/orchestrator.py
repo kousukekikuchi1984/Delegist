@@ -77,11 +77,67 @@ def reject_duplicate_keys(pairs):
     return obj
 
 
-def usage_metadata(report):
-    """Validate and expose only the known usage schema from a bounded report."""
+PINS = {"codex": ("codex-acp", "2.13.0"), "claude": ("claude-agent-acp", "0.116.0"),
+        "opencode": ("opencode", "1.19.6")}
+
+
+def evidence_field(report, key, status):
     if type(report["version"]) is not int or report["version"] not in (1, 2):
         raise ValueError("unsupported report version")
-    usage = report.get("worker_usage")
+    if key not in report:
+        return None
+    if (report["version"] != 2 or report["agent"] not in PINS
+            or report["status"] not in ("completed", "failed", "unknown")
+            or (status is not None and report["status"] != status)
+            or not isinstance(report[key], dict)):
+        raise ValueError("invalid evidence envelope")
+    return report[key]
+
+
+def selection_metadata(report, *, status):
+    """Expose the pinned selection evidence without inferring a model from usage."""
+    m = evidence_field(report, "model_selection", status)
+    if m is None:
+        return None
+    if (type(m["version"]) is not int or m["version"] != 1
+            or m["compliance"] not in ("violation", "unverified")
+            or (m["compliance"] == "violation" and report["agent"] != "claude")):
+        raise ValueError("invalid selection header")
+    if set(m) == {"version", "omitted", "compliance"} and m["omitted"] == "report_budget":
+        return m
+    ids = {"requested", "selected_before", "selected_after", "effective", "first_effective_mismatch"}
+    if (set(m) != ids | {"version", "dispatch_attempted", "selection_changed",
+                         "effective_source", "compliance", "strict_enforcement"}
+            or m["strict_enforcement"] is not False or m["requested"] is None
+            or type(m["dispatch_attempted"]) is not bool or type(m["selection_changed"]) is not bool):
+        raise ValueError("invalid selection fields")
+    for name in ids:
+        value = m[name]
+        if value is not None and (not isinstance(value, str) or not 1 <= len(value.encode()) <= 256
+                                  or re.search(r"[\x00-\x1f\x7f-\x9f]", value)):
+            raise ValueError("invalid selection ID")
+
+    requested, after, effective = m["requested"], m["selected_after"], m["effective"]
+    if m["dispatch_attempted"]:
+        if m["selected_before"] != requested:
+            raise ValueError("unconfirmed dispatch")
+    elif status == "completed" or after is not None or m["selection_changed"] or effective is not None:
+        raise ValueError("unexpected post-dispatch evidence")
+    if after is not None and after != requested and not m["selection_changed"]:
+        raise ValueError("unmarked selection change")
+    mismatch = m["first_effective_mismatch"]
+    if (m["effective_source"] != ("claude_usage_update_last_assistant" if effective else None)
+            or (effective is not None and report["agent"] != "claude")
+            or (mismatch is not None) != (m["compliance"] == "violation")
+            or (mismatch is not None and (mismatch == requested or effective is None))
+            or (effective is not None and effective != requested and mismatch is None)):
+        raise ValueError("inconsistent assistant evidence")
+    return m
+
+
+def usage_metadata(report, *, status=None):
+    """Validate and expose only the known usage schema from a bounded report."""
+    usage = evidence_field(report, "worker_usage", status)
     if usage is None:
         return None
 
@@ -94,7 +150,7 @@ def usage_metadata(report):
     adapter = usage["adapter"]
     scope, output = adapters[adapter]
     if (type(usage["version"]) is not int or usage["version"] != 1
-            or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", usage["adapter_version"])
+            or (adapter, usage["adapter_version"]) != PINS[report["agent"]]
             or usage["completeness"] not in ("reported", "partial", "unavailable")):
         raise ValueError("invalid worker usage header")
     if (set(usage) == identities | {"omitted"}
@@ -109,11 +165,28 @@ def usage_metadata(report):
             raise ValueError("invalid worker model identifier")
 
     def validate_counts(counts):
-        if set(counts) != {"input_tokens", "cached_input_tokens", "cache_write_tokens",
+        if not isinstance(counts, dict) or set(counts) != {"input_tokens", "cached_input_tokens", "cache_write_tokens",
                            "output_tokens", "reasoning_tokens", "total_tokens"} or any(
             x is not None and (type(x) is not int or not 0 <= x < 2**53) for x in counts.values()
         ):
             raise ValueError("invalid worker counters")
+        components = [counts[key] for key in ("input_tokens", "cached_input_tokens",
+                                              "cache_write_tokens", "output_tokens")]
+        reasoning, total = counts["reasoning_tokens"], counts["total_tokens"]
+        if output == "excludes_reasoning":
+            components.append(reasoning)
+        elif reasoning is not None and (adapter == "claude-agent-acp" or
+                                        (components[-1] is not None and reasoning > components[-1])):
+            raise ValueError("invalid reasoning subset")
+        elif components[-1] is None:
+            # Reasoning bounds missing inclusive output, which stays unknown.
+            components.append(reasoning)
+        subtotal = sum(x for x in components if x is not None)
+        if (all(x is None for x in counts.values()) or subtotal >= 2**53
+                or (adapter == "claude-agent-acp" and total == 0)
+                or (total is not None and (subtotal > total or
+                                           (None not in components and subtotal != total)))):
+            raise ValueError("inconsistent worker counters")
 
     hint = usage["model_hint"]
     if hint is not None:
@@ -143,7 +216,19 @@ def usage_metadata(report):
                 raise ValueError("invalid worker model usage row")
             validate_model(row["model"])
             validate_counts(row["counts"])
+            if row["counts"]["total_tokens"] is None:
+                raise ValueError("missing model total")
             seen.add(row["model"])
+    if prompt is None and hint is None and model_usage is None:
+        expected = "unavailable"
+    elif (report["status"] == "completed" and not usage["invalid_metadata"]
+          and adapter != "opencode" and prompt is not None
+          and all(prompt["counts"][k] is not None for k in ("input_tokens", "output_tokens", "total_tokens"))):
+        expected = "reported"
+    else:
+        expected = "partial"
+    if usage["completeness"] != expected:
+        raise ValueError("inconsistent usage completeness")
     return usage
 
 
@@ -209,7 +294,9 @@ async def run(a):
                                  ident, usage=a.usage)
             metadata = execution_metadata(report) if a.diagnostics else {}
             if a.usage:
-                metadata["worker_usage"] = usage_metadata(report)
+                if "worker_usage" in report and report["agent"] != a.agent:
+                    raise ValueError("unexpected worker")
+                metadata["worker_usage"] = usage_metadata(report, status=reply["status"])
         except (OSError, KeyError, TypeError, ValueError):
             metadata = {"error": "UNREADABLE_REPORT"}
         print(json.dumps(metadata), file=sys.stderr)

@@ -51,7 +51,9 @@ if __name__ == "__main__":
             if "report" in receipt:
                 try:
                     report = read_report(root, ident, usage=True)
-                    diagnostic["worker_usage"] = usage_metadata(report)
+                    if "worker_usage" in report and report["agent"] != a.agent:
+                        raise ValueError("unexpected worker")
+                    diagnostic["worker_usage"] = usage_metadata(report, status=receipt["status"])
                 except (OSError, KeyError, TypeError, ValueError):
                     diagnostic["usage_error"] = "UNREADABLE_REPORT"
             print(json.dumps(diagnostic, separators=(",", ":")), file=sys.stderr)

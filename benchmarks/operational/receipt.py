@@ -8,7 +8,7 @@ import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
-from orchestrator import parse_receipt, read_report, reject_duplicate_keys, usage_metadata
+from orchestrator import parse_receipt, read_report, reject_duplicate_keys, selection_metadata, usage_metadata
 
 
 def read_prefix(path, bound):
@@ -57,22 +57,35 @@ def main():
     p.add_argument("--report-root", type=Path)
     p.add_argument("--answer-out", type=Path)
     p.add_argument("--usage", action="store_true", help="Read bounded worker usage explicitly")
+    p.add_argument("--model-selection", action="store_true", help="Read bounded model evidence explicitly")
     a = p.parse_args()
-    if bool(a.answer_out or a.usage) != bool(a.report_root):
-        p.error("use --report-root with --usage or --answer-out")
+    if bool(a.answer_out or a.usage or a.model_selection) != bool(a.report_root):
+        p.error("use --report-root with --usage, --model-selection or --answer-out")
     try:
         result, ident = inspect(a.receipt, a.exit_code)
     except (OSError, ValueError) as exc:
         p.exit(2, f"receipt capture: {exc}\n")
     status = 0 if result["receipt_valid"] else 2
-    if a.usage:
-        result["worker_usage"] = None
-        if ident:
-            try:
-                result["worker_usage"] = usage_metadata(read_report(a.report_root, ident, usage=True))
-            except (OSError, KeyError, TypeError, ValueError):
-                result["usage_error"] = "UNREADABLE_REPORT"
-                status = 2
+    report = None
+    if ident and (a.usage or a.model_selection):
+        try:
+            report = read_report(a.report_root, ident, usage=True)
+        except (OSError, ValueError):
+            pass  # Each requested projection reports its own error below.
+    for enabled, field, error, project in (
+        (a.usage, "worker_usage", "usage_error", usage_metadata),
+        (a.model_selection, "model_selection", "model_selection_error", selection_metadata),
+    ):
+        if enabled:
+            result[field] = None
+            if ident:
+                try:
+                    if report is None:
+                        raise ValueError
+                    result[field] = project(report, status=result["status"])
+                except (KeyError, TypeError, ValueError):
+                    result[error] = "UNREADABLE_REPORT"
+                    status = 2
     if a.answer_out:
         try:
             if not ident or result["status"] != "completed":
