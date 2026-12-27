@@ -68,6 +68,16 @@ def execution_metadata(report):
     return {"events": events, "invalid_stream": invalid, "stop_reason": stop}
 
 
+def answer_metadata(report):
+    prefix = report["untrusted_text_prefix"]
+    truncated = report["text_truncated"]
+    if not isinstance(prefix, str) or type(truncated) is not bool:
+        raise ValueError("invalid answer metadata")
+    if len(prefix.encode("utf-8")) > 1024:
+        raise ValueError("invalid answer metadata")
+    return {"untrusted_text_prefix": prefix, "text_truncated": truncated}
+
+
 def reject_duplicate_keys(pairs):
     obj = {}
     for key, value in pairs:
@@ -78,72 +88,111 @@ def reject_duplicate_keys(pairs):
 
 
 def usage_metadata(report):
-    """Validate and expose only the known usage schema from a bounded report."""
-    if type(report["version"]) is not int or report["version"] not in (1, 2):
+    """Validate and expose only the known v1 usage schema from a bounded report."""
+    if report["version"] != 1:
         raise ValueError("unsupported report version")
     usage = report.get("worker_usage")
     if usage is None:
         return None
-
-    adapters = {"codex-acp": ("root_thread_turn", "includes_reasoning"),
-                "claude-agent-acp": ("main_agent_turn", "includes_reasoning"),
-                "opencode": ("last_assistant_message", "excludes_reasoning")}
-    identities = {"version", "adapter", "adapter_version", "completeness"}
-    fields = identities | {"requested_model", "provider", "invalid_metadata",
-                           "model_hint", "prompt_usage", "model_usage"}
-    adapter = usage["adapter"]
-    scope, output = adapters[adapter]
-    if (type(usage["version"]) is not int or usage["version"] != 1
-            or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", usage["adapter_version"])
-            or usage["completeness"] not in ("reported", "partial", "unavailable")):
-        raise ValueError("invalid worker usage header")
-    if (set(usage) == identities | {"omitted"}
-            and usage["omitted"] == "report_budget" and usage["completeness"] == "unavailable"):
-        return usage
-    if (set(usage) != fields or usage["requested_model"] is not None
-            or usage["provider"] is not None or type(usage["invalid_metadata"]) is not bool):
+    if not isinstance(usage, dict):
+        raise ValueError("invalid worker usage")
+    expected = {
+        "version",
+        "adapter",
+        "adapter_version",
+        "completeness",
+        "provider",
+        "requested_model",
+        "invalid_metadata",
+        "model_hint",
+        "prompt_usage",
+    }
+    if set(usage) != expected:
         raise ValueError("invalid worker usage fields")
-
-    def validate_model(model):
-        if not re.fullmatch(r"[A-Za-z0-9._:/+@\[\]-]{1,96}", model):
-            raise ValueError("invalid worker model identifier")
-
-    def validate_counts(counts):
-        if set(counts) != {"input_tokens", "cached_input_tokens", "cache_write_tokens",
-                           "output_tokens", "reasoning_tokens", "total_tokens"} or any(
-            x is not None and (type(x) is not int or not 0 <= x < 2**53) for x in counts.values()
-        ):
-            raise ValueError("invalid worker counters")
-
+    if (
+        usage["version"] != 1
+        or usage["adapter"] != "codex-acp"
+        or usage["adapter_version"] != "2.13.0"
+        or usage["completeness"] not in ("reported", "partial", "unavailable")
+        or usage["provider"] is not None
+        or usage["requested_model"] is not None
+        or type(usage["invalid_metadata"]) is not bool
+    ):
+        raise ValueError("invalid worker usage header")
     hint = usage["model_hint"]
     if hint is not None:
-        if adapter != "codex-acp" or set(hint) != {"model", "source"} or hint["source"] != "codex_acp_current_model":
+        if (
+            not isinstance(hint, dict)
+            or set(hint) != {"model", "source"}
+            or hint["source"] != "codex_acp_current_model"
+            or not re.fullmatch(r"[A-Za-z0-9._:/+@\[\]-]{1,96}", hint["model"])
+        ):
             raise ValueError("invalid worker model hint")
-        validate_model(hint["model"])
     prompt = usage["prompt_usage"]
     if prompt is not None:
-        if (set(prompt) != {"source", "scope", "input", "output", "counts"}
-                or (prompt["source"], prompt["scope"], prompt["input"], prompt["output"])
-                != ("acp_prompt_response_usage", scope, "excludes_cache", output)):
+        if not isinstance(prompt, dict) or set(prompt) != {
+            "source",
+            "scope",
+            "input",
+            "output",
+            "counts",
+        }:
             raise ValueError("invalid worker usage scope")
-        validate_counts(prompt["counts"])
-    model_usage = usage["model_usage"]
-    if model_usage is not None:
-        if (adapter != "claude-agent-acp"
-                or set(model_usage) != {"source", "scope", "input", "output", "models"}
-                or (model_usage["source"], model_usage["scope"], model_usage["input"], model_usage["output"])
-                != ("claude_acp_quota_model_usage", "turn_including_subagents_and_internal_calls",
-                    "excludes_cache", "includes_reasoning")
-                or not isinstance(model_usage["models"], list)
-                or not 1 <= len(model_usage["models"]) <= 4):
-            raise ValueError("invalid worker model usage scope")
-        seen = set()
-        for row in model_usage["models"]:
-            if set(row) != {"model", "counts"} or row["model"] in seen:
-                raise ValueError("invalid worker model usage row")
-            validate_model(row["model"])
-            validate_counts(row["counts"])
-            seen.add(row["model"])
+        if prompt["source"] != "acp_prompt_response_usage" or prompt["scope"] != "root_thread_turn":
+            raise ValueError("invalid worker usage scope")
+        if prompt["input"] != "excludes_cache" or prompt["output"] != "includes_reasoning":
+            raise ValueError("invalid worker usage scope")
+        counts = prompt["counts"]
+        if not isinstance(counts, dict) or set(counts) != {
+            "input_tokens",
+            "cached_input_tokens",
+            "cache_write_tokens",
+            "output_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+        }:
+            raise ValueError("invalid worker counters")
+        for name, value in counts.items():
+            if value is None:
+                continue
+            if type(value) is not int or value < 0 or value >= 2**53:
+                raise ValueError("invalid worker counters")
+        input_tokens = counts["input_tokens"]
+        cached = counts["cached_input_tokens"]
+        cache_write = counts["cache_write_tokens"]
+        output_tokens = counts["output_tokens"]
+        reasoning = counts["reasoning_tokens"]
+        total = counts["total_tokens"]
+        if (
+            all(v is None for v in counts.values())
+            or (cached is not None and input_tokens is not None and cached > input_tokens)
+            or (total is not None and input_tokens is not None and total < input_tokens)
+            or (total is not None and output_tokens is not None and total < output_tokens)
+            or (cache_write is not None and input_tokens is not None and cache_write > input_tokens)
+            or (
+                total is not None
+                and input_tokens is not None
+                and output_tokens is not None
+                and total < input_tokens + output_tokens
+            )
+            or (reasoning is not None and output_tokens is not None and reasoning > output_tokens)
+        ):
+            raise ValueError("inconsistent worker counters")
+    if prompt is None and hint is None:
+        expected_completeness = "unavailable"
+    elif (
+        report.get("status") == "completed"
+        and not usage["invalid_metadata"]
+        and prompt is not None
+        and prompt["counts"]["input_tokens"] is not None
+        and prompt["counts"]["output_tokens"] is not None
+        and prompt["counts"]["total_tokens"] is not None
+    ):
+        expected_completeness = "reported"
+    else:
+        expected_completeness = "partial"
+    if usage["completeness"] != expected_completeness:
+        raise ValueError("inconsistent usage completeness")
     return usage
 
 
@@ -177,7 +226,56 @@ def parse_receipt(data, returncode):
     return reply, ident
 
 
+def admission_error(a):
+    if a.require_output == "artifact":
+        if a.artifact_path is None:
+            return "MISSING_ARTIFACT_PATH"
+        if not a.artifact_path.is_absolute():
+            return "INVALID_ARTIFACT_PATH"
+    if a.require_output in ("short-answer", "complete-answer") and a.answer_channel == "none":
+        return "UNAVAILABLE_OUTPUT_CHANNEL"
+    return None
+
+
+def extract_answer(report):
+    meta = answer_metadata(report)
+    prefix = meta["untrusted_text_prefix"]
+    if meta["text_truncated"]:
+        return None, "TRUNCATED_ANSWER"
+    if not prefix.strip():
+        return None, "MISSING_ANSWER"
+    return prefix, None
+
+
+def verify_artifact(path, cwd):
+    try:
+        # Host-owned path only. Never follow a symlink and never read outside the approved file.
+        if path.is_symlink() or not path.is_absolute():
+            return False, "INVALID_ARTIFACT"
+        resolved = path.resolve()
+        cwd_resolved = cwd.resolve()
+        if cwd_resolved not in resolved.parents and resolved != cwd_resolved:
+            return False, "ARTIFACT_OUTSIDE_WORKSPACE"
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+                return False, "INVALID_ARTIFACT"
+            data = stream.read(65537)
+        if len(data) == 0 or len(data) > 65536:
+            return False, "INVALID_ARTIFACT"
+        data.decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False, "INVALID_ARTIFACT"
+    return True, None
+
+
 async def run(a):
+    rejection = admission_error(a)
+    if rejection:
+        print(json.dumps({"status": "rejected", "error": rejection, "dispatch_attempted": False}, separators=(",", ":")))
+        return 2
+
     # The host can service other tasks while the OS delivers process completion.
     child = await asyncio.create_subprocess_exec(
         a.delegist,
@@ -203,23 +301,81 @@ async def run(a):
     except (KeyError, TypeError, ValueError):
         print('{"status":"unknown","error":"UNREADABLE_RECEIPT"}')
         return 2
-    if (a.diagnostics or a.usage) and "report" in reply:
+    report = None
+    report_error = None
+    need_report = a.diagnostics or a.usage or a.require_output in ("short-answer", "complete-answer")
+    if need_report and "report" in reply:
         try:
             report = read_report(artifact_root(Path.home(), os.environ.get("XDG_DATA_HOME")),
                                  ident, usage=a.usage)
-            metadata = execution_metadata(report) if a.diagnostics else {}
-            if a.usage:
-                metadata["worker_usage"] = usage_metadata(report)
         except (OSError, KeyError, TypeError, ValueError):
-            metadata = {"error": "UNREADABLE_REPORT"}
+            report_error = "UNREADABLE_REPORT"
+    elif need_report:
+        report_error = "UNREADABLE_REPORT"
+    if a.diagnostics or a.usage:
+        if report is None:
+            metadata = {"error": report_error or "UNREADABLE_REPORT"}
+        else:
+            try:
+                metadata = execution_metadata(report) if a.diagnostics else {}
+                if a.usage:
+                    metadata["worker_usage"] = usage_metadata(report)
+            except (KeyError, TypeError, ValueError):
+                metadata = {"error": "UNREADABLE_REPORT"}
         print(json.dumps(metadata), file=sys.stderr)
-    elif a.usage:
-        print('{"worker_usage":null}', file=sys.stderr)
+
     if child.returncode:
-        print(json.dumps(reply, separators=(",", ":")))
+        out = dict(reply)
+        if a.require_output != "execution":
+            out["execution_status"] = reply["status"]
+            out["acceptance"] = "not_accepted"
+            out["acceptance_reason"] = "EXECUTION_NOT_COMPLETED"
+        print(json.dumps(out, separators=(",", ":")))
         return child.returncode
-    # Provision the verifier outside the worktree. Its assertions and any isolation
-    # requirements are the host's responsibility. Never execute a returned command.
+
+    # Default mode preserves existing behavior.
+    if a.require_output == "execution":
+        verifier = await asyncio.create_subprocess_exec(
+            str(a.verify.resolve()),
+            cwd=a.cwd,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        passed = await verifier.wait() == 0
+        print(
+            json.dumps(
+                {"id": reply["id"], "status": "completed", "verified": passed},
+                separators=(",", ":"),
+            )
+        )
+        return 0 if passed else 1
+
+    # Post-execution validation keeps execution outcome separate from acceptance.
+    if a.require_output in ("short-answer", "complete-answer"):
+        if report is None:
+            print(json.dumps({"id": reply["id"], "execution_status": "completed", "acceptance": "rejected",
+                              "acceptance_reason": report_error or "UNREADABLE_REPORT"}, separators=(",", ":")))
+            return 1
+        answer, reason = extract_answer(report)
+        if reason == "TRUNCATED_ANSWER" and a.require_output == "short-answer":
+            # A short-answer contract accepts a non-empty bounded prefix; truncation means not short.
+            pass
+        if reason:
+            print(json.dumps({"id": reply["id"], "execution_status": "completed", "acceptance": "rejected",
+                              "acceptance_reason": reason, "answer_available": False}, separators=(",", ":")))
+            return 1
+        # complete-answer: answer was recovered fully (not truncated) and non-empty.
+        print(json.dumps({"id": reply["id"], "execution_status": "completed", "acceptance": "accepted",
+                          "answer_available": True, "answer_bytes": len(answer.encode("utf-8"))}, separators=(",", ":")))
+        return 0
+
+    # artifact mode: execution completed, but acceptance depends on independent artifact verification.
+    ok, reason = verify_artifact(a.artifact_path, a.cwd)
+    if not ok:
+        print(json.dumps({"id": reply["id"], "execution_status": "completed", "acceptance": "rejected",
+                          "acceptance_reason": reason}, separators=(",", ":")))
+        return 1
+    # Run the independent verifier as an additional host-owned acceptance check when provided.
     verifier = await asyncio.create_subprocess_exec(
         str(a.verify.resolve()),
         cwd=a.cwd,
@@ -227,12 +383,9 @@ async def run(a):
         stderr=asyncio.subprocess.DEVNULL,
     )
     passed = await verifier.wait() == 0
-    print(
-        json.dumps(
-            {"id": reply["id"], "status": "completed", "verified": passed},
-            separators=(",", ":"),
-        )
-    )
+    print(json.dumps({"id": reply["id"], "execution_status": "completed", "acceptance": "accepted" if passed else "rejected",
+                      "artifact_verified": ok, "verified": passed,
+                      **({} if passed else {"acceptance_reason": "VERIFIER_REJECTED"})}, separators=(",", ":")))
     return 0 if passed else 1
 
 
@@ -248,4 +401,7 @@ if __name__ == "__main__":
     )
     p.add_argument("--diagnostics", action="store_true")
     p.add_argument("--usage", action="store_true", help="Read bounded worker usage explicitly")
+    p.add_argument("--require-output", choices=["execution", "short-answer", "complete-answer", "artifact"], default="execution")
+    p.add_argument("--answer-channel", choices=["report-preview", "none"], default="report-preview")
+    p.add_argument("--artifact-path", type=Path)
     sys.exit(asyncio.run(run(p.parse_args())))

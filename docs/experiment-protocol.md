@@ -31,6 +31,15 @@ B versus C is primary. A versus B isolates instruction size only when options an
 
 For the read-only and review cards, define in advance where answers must be returned. C's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Use the same acceptance rubric for B and C.
 
+### Host admission for complete answers
+
+The host owns answer-admission before dispatch. It must classify whether the task needs only execution evidence, a short answer, a complete answer, or an independently verified workspace artifact.
+
+- Complete-answer tasks: do not dispatch when the available output channel cannot satisfy the requirement. A Delegist receipt/report preview is bounded to 1,024 UTF-8 bytes of assistant text; truncation or missing text means the complete answer is unavailable.
+- Artifact tasks: require a host-approved artifact path before dispatch, keep the workspace policy unchanged, and verify the artifact independently after execution. Artifact presence alone is not acceptance.
+- Post-execution: keep execution outcome, answer availability, and acceptance separate. A completed execution with missing or truncated required answer is not accepted.
+- No automatic retry, no permission widening, no alternate model/agent fallback, and no receipt expansion to recover text. Unknown outcomes still require reconciliation before any new execution.
+
 ## Measurement and decision
 
 Record one row per attempted trial. Suggested fields are run/group/task, versions and revision, effective capabilities, timing, correctness verdict and verifier evidence, failure class, receipt bytes, number of tool calls, status checks, detail reads, upstream bytes, additional disk bytes, and an equivalence note. Count interactions needed for verification as well as dispatch. Retain a row for every denial, missing capability, timeout, incomplete result or cancellation.
