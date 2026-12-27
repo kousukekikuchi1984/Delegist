@@ -60,22 +60,27 @@ def run_bounded(argv, env):
         return child.returncode, out, err
 
 
+def mock_tools(base):
+    tools = base / "tools"
+    tools.mkdir()
+    # Keep both mock peers on the same fixture workload and use the actual
+    # executable paths for the two client commands.
+    for adapter_name in ("acpx-fixture-peer", "codex-acp"):
+        peer_root = tools / adapter_name
+        peer_root.mkdir()
+        copyfile(ROOT / "tests/fixtures/mock-acp", peer_root / adapter_name)
+        copyfile(ROOT / "tests/fixtures/scenarios.py", peer_root / "scenarios.py")
+        launcher(peer_root / "peer", [sys.executable, "-B", peer_root / adapter_name])
+    native = tools / "native"
+    native.mkdir()
+    launcher(native / "codex-acp", [tools / "codex-acp/peer"])
+    return tools, native
+
+
 def self_test(delegist, acpx, node):
     with tempfile.TemporaryDirectory(prefix="delegist-matched-") as directory:
         base = Path(directory)
-        tools = base / "tools"
-        tools.mkdir()
-        # Keep both mock peers on the same fixture workload and use the actual
-        # executable paths for the two client commands.
-        for adapter_name in ("acpx-fixture-peer", "codex-acp"):
-            peer_root = tools / adapter_name
-            peer_root.mkdir()
-            copyfile(ROOT / "tests/fixtures/mock-acp", peer_root / adapter_name)
-            copyfile(ROOT / "tests/fixtures/scenarios.py", peer_root / "scenarios.py")
-            launcher(peer_root / "peer", [sys.executable, "-B", peer_root / adapter_name])
-        native = tools / "native"
-        native.mkdir()
-        launcher(native / "codex-acp", [tools / "codex-acp/peer"])
+        tools, native = mock_tools(base)
         prompt = base / "prompt.txt"
         prompt.write_bytes(b"matched-probe")
         for group in ("B", "C"):
