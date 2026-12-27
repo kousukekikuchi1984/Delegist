@@ -31,14 +31,17 @@ B versus C is primary. A versus B isolates instruction size only when options an
 
 For the read-only and review cards, define in advance where answers must be returned. C's report offers a 1,024-byte prefix. If a result cannot be retrieved in full and the acceptance rubric requires it, score the trial accordingly. Use the same acceptance rubric for B and C.
 
-### Host admission for complete answers
+### Choose a delivery channel before dispatch
 
-The host owns answer-admission before dispatch. It must classify whether the task needs only execution evidence, a short answer, a complete answer, or an independently verified workspace artifact.
+The [reference host](../examples/orchestrator.py) defaults to `--require-output execution` for workspace checks. For tasks that require returned content, the host must choose an appropriate channel before launching a worker. It owns the sandbox, trusted workspace root, protected report and artifact channels, and independent `--verify` executable. Protect the verifier and its oracle from worker writes. Use a fresh artifact destination and prevent concurrent changes during assessment.
 
-- Complete-answer tasks: do not dispatch when the available output channel cannot satisfy the requirement. A Delegist receipt/report preview is bounded to 1,024 UTF-8 bytes of assistant text; truncation or missing text means the complete answer is unavailable.
-- Artifact tasks: require a host-approved artifact path before dispatch, keep the workspace policy unchanged, and verify the artifact independently after execution. Artifact presence alone is not acceptance.
-- Post-execution: keep execution outcome, answer availability, and acceptance separate. A completed execution with missing or truncated required answer is not accepted.
-- No automatic retry, no permission widening, no alternate model/agent fallback, and no receipt expansion to recover text. Unknown outcomes still require reconciliation before any new execution.
+**Answers.** Both `--require-output short-answer` and `--require-output complete-answer` require the full answer. The default `--answer-channel report-preview` can carry at most 1,024 UTF-8 bytes. The host rejects `--answer-channel none` before dispatch in either answer mode. Use `--required-answer-bytes N` only in these modes to declare a known minimum. A value outside 1–1,024 prevents dispatch. A shorter result fails assessment. When the length is unknown, admission cannot guarantee delivery. Choose a suitable artifact channel up front if truncation would make the trial unusable.
+
+After a completed receipt, the host checks a version 2 report for the same agent with status `completed`. It rejects duplicate keys, missing or blank answers, malformed fields and truncated text before invoking the verifier. The verifier receives the recovered answer's exact UTF-8 bytes on stdin, without an added newline. Its exit code must be zero for acceptance.
+
+**Artifacts.** Use `--require-output artifact --artifact-path /absolute/path/inside/workspace`. Preflight requires an absolute path beneath the trusted workspace root without parent traversal. Symlinks in the path below that root, including the final component, are forbidden. After completion the host checks the path again and reads a nonempty regular UTF-8 file of at most 65,536 bytes. The verifier receives those exact bytes on stdin. Only successful verification permits `artifact_verified: true`.
+
+Keep execution status, content availability and acceptance separate. A failed verifier rejects the task even when the receipt says `completed`. Never replay a run, widen permissions or switch agents or models automatically to recover missing content. Reconcile unknown outcomes before considering any new execution. These checks leave the 384-byte receipt limit unchanged.
 
 ## Measurement and decision
 
