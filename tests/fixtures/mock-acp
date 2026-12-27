@@ -54,9 +54,10 @@ request = json.loads(next(sys.stdin))
 assert request["method"] == "session/prompt"
 assert request["params"]["sessionId"] == "fixture"
 case = request["params"]["prompt"][0]["text"]
-if case == "matched-probe":
-    (work / "delivered-prompt").write_bytes(case.encode())
-    case = "short"
+if case in ("matched-probe", "matched-verbose"):
+    with (work / "delivered-prompt").open("ab") as delivered:
+        delivered.write(case.encode())
+    case = "short" if case == "matched-probe" else "verbose"
 if acpx_fixture:
     (work / "baseline-prompt-observed").write_text("1\n")
     if case == "baseline-denial":
@@ -78,13 +79,14 @@ if acpx_fixture:
                 break
         emit(lines([event(id=request["id"], result={"stopReason": "cancelled"})]).encode())
         sys.exit(0)
-    assert case == "short"
-    for frame in frames("short"):
+    assert case in ("short", "verbose")
+    for frame in frames(case):
         if "result" in frame:
             frame["id"] = request["id"]
         if "method" in frame and frame["method"] == "session/prompt":
             continue
         emit(lines([frame]).encode())
+    sys.stderr.buffer.write(upstream_stderr(case))
     sys.exit(0)
 assert request["id"] == 2
 if case.startswith("ops:"):
