@@ -101,7 +101,7 @@ def main():
         adapters = {"B": tools / "acpx-fixture-peer/peer", "C": native / "codex-acp"}
         env = {"HOME": str(base), "PATH": os.pathsep.join(map(str, (
             native, binaries[2].parent, "/usr/bin", "/bin")))}
-        versions = {g: exact_versions(*binaries, adapters[g], env) for g in "BC"}
+        versions = {g: exact_versions(*binaries, adapters[g], env, offline=True) for g in "BC"}
         files = dict(zip(("delegist", "acpx_entry", "node"), binaries),
                      peer=ROOT / "tests/fixtures/mock-acp", scenarios=ROOT / "tests/fixtures/scenarios.py")
         print(json.dumps(dict(mode="synthetic", seed=args.seed, platform=platform.platform(),

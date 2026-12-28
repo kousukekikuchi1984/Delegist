@@ -13,10 +13,10 @@ import subprocess
 import sys
 import tempfile
 
-from faults import ROOT, launcher, require
+from faults import OFFLINE_DELEGIST_VERSIONS, ROOT, launcher, require
 from tasks import digest
 
-DELEGIST_VERSION = "0.1.0-alpha.2"
+PLAN_DELEGIST_VERSION = "delegist 0.1.0-alpha.2"
 ACP_VERSION = "2.13.0"
 ACPX_VERSION = "0.23.0"
 RELEASE_COMMIT = "48c74a6bd429a11bdeb02026fb3a1377121e052881228e2fa9ac874c296a3199"
@@ -34,18 +34,18 @@ def command(group, acpx, delegist, adapter, workspace, prompt, trial_id):
             "--cwd", str(workspace), "--prompt-file", str(prompt)]
 
 
-def exact_versions(delegist, acpx, node, adapter, env):
+def exact_versions(delegist, acpx, node, adapter, env, *, offline=False):
     def version(binary):
         return subprocess.check_output([binary, "--version"], env=env, timeout=8).decode().strip()
 
     values = {"delegist": version(delegist), "acpx": version(acpx), "node": version(node),
               "adapter": version(adapter)}
     for key, allowed in (
-        ("delegist", {f"delegist {DELEGIST_VERSION}"}),
+        ("delegist", OFFLINE_DELEGIST_VERSIONS if offline else (PLAN_DELEGIST_VERSION,)),
         ("acpx", {ACPX_VERSION}),
         ("adapter", {ACP_VERSION, f"@agentclientprotocol/codex-acp {ACP_VERSION}"}),
     ):
-        require(values[key] in allowed, f"{key}: unexpected version {values[key]!r}")
+        require(values[key] in allowed, f"{key}: unexpected version {values[key]!r}, expected one of {sorted(allowed)}")
     return values
 
 
@@ -90,7 +90,7 @@ def self_test(delegist, acpx, node):
             env = {"HOME": str(home), "PATH": os.pathsep.join(map(str, (native, node.parent, "/usr/bin", "/bin"))),
                    "PYTHONDONTWRITEBYTECODE": "1"}
             adapter = tools / "acpx-fixture-peer/peer" if group == "B" else native / "codex-acp"
-            versions = exact_versions(delegist, acpx, node, adapter, env)
+            versions = exact_versions(delegist, acpx, node, adapter, env, offline=True)
             argv = command(group, acpx, delegist, adapter, work, prompt, "matched-probe")
             rc, out, err = run_bounded(argv, env)
             require(rc == 0, f"{group}: mocked compatibility failed ({rc}): {err[:600]!r}")
@@ -101,7 +101,7 @@ def self_test(delegist, acpx, node):
             else:
                 require(not err and len(out) <= 384 and out.count(b"\n") == 1
                         and json.loads(out)["status"] == "completed",
-                        "native alpha.2 did not produce a completed receipt")
+                        "native client did not produce a completed receipt")
             if group == "B":
                 denial_prompt = base / "denial.txt"
                 denial_prompt.write_bytes(b"baseline-denial")

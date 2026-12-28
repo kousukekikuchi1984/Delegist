@@ -4,12 +4,13 @@ These development fixtures target the [Delegist v0.1.0-alpha.2 contract](../../d
 
 ## Credential-free executor drill
 
-Use Git with SHA-256 support and Python 3.10 or newer on Linux or macOS. Set `TMPDIR` to a disposable location that permits the synthetic launchers to execute. From the fixture checkout, set these absolute paths to preinstalled executables. Obtain Delegist from the exact alpha.2 tag or a trusted build of its commit `48c74a6bd429a11bdeb02026fb3a1377121e052881228e2fa9ac874c296a3199`. Verify any distributed artifact against its trusted SHA-256 before running it. Use acpx 0.23.0 and a pinned compatible Node version for arm B. The local CLI probe used Node 25.9.0. It checks the text actually delivered to each mock ACP peer. The task card prompt files omit trailing whitespace so both clients pass the same text.
+Use Git with SHA-256 support and Python 3.10 or newer on Linux or macOS. Set `TMPDIR` to a disposable location that permits the synthetic launchers to execute. From the fixture checkout, set these absolute paths to preinstalled executables. The offline fault drill, arm self-test and [paired comparison](paired.md) accept trusted builds reporting exactly `delegist 0.1.0-alpha.2` or `delegist 0.1.0-alpha.3`. Verify any distributed artifact against its trusted SHA-256 before running it. Use acpx 0.23.0 and a pinned compatible Node version for arm B. The local CLI probe used Node 25.9.0. It checks the text actually delivered to each mock ACP peer. The task card prompt files omit trailing whitespace so both clients pass the same text.
 
 Give the following commands to the **actual GrokBot executor tool** in a fresh session, using an isolated scratch area and setting `DELEGIST`, `ACPX` and `NODE`. Run from the fixture checkout using its trusted absolute path. No login, provider inference, install command or real agent dispatch is part of this drill.
 
 ```sh
 OPS="$PWD/benchmarks/operational"
+python3 "$OPS/test_versions.py"
 python3 "$OPS/faults.py" --delegist "$DELEGIST"
 python3 "$OPS/tasks.py" self-test
 python3 "$OPS/measurements.py" self-test
@@ -18,7 +19,7 @@ python3 "$OPS/arms.py" --delegist "$DELEGIST" --acpx "$ACPX" --node "$NODE" self
 
 Save exit statuses and JSON output outside worker-writable locations. Record the executor identity, OS/architecture, fixture revision and executable versions in issue #25. The expected outputs include 18 verified fault cases, five accepted positive controls with rejected baseline and scope controls, a synthetic aggregate and two successful mock ACP probes. A failed fixture is a failed drill. Preserve its output. Each control is synthetic acceptance of the fixture evidence.
 
-- Eleven direct cases use the real alpha.2 process with a mock Codex ACP peer, or a controlled missing peer. A rejected acceptance marker leaves the execution receipt `completed`. Preflight failures send zero prompts. The other native cases assert exactly one observed prompt.
+- Eleven direct cases use the supplied Delegist process with a mock Codex ACP peer, or a controlled missing peer. A rejected acceptance marker leaves the execution receipt `completed`. Preflight failures send zero prompts. The other native cases assert exactly one observed prompt.
 - A prompt error yields a definitive failure. The interrupted stream follows a harmless file write. Report persistence uses a per-process file size limit after the report file opens. The peer sends an admissible terminal response and exits cleanly, while the receipt reports `unknown` without a successful report reference. The existing Rust writer injection also covers simulated ENOSPC, EIO and partial writes.
 - After appending a marker, `crash-after-write` terminates the peer by signal, while `shutdown-timeout` sends `end_turn` and stalls through the native shutdown deadline. Both yield `unknown` with exactly one observed prompt and one marker. This timeout covers adapter shutdown only. The host owns the overall turn deadline.
 - In `orchestrator-interruption` the supervisor terminates the reference orchestrator after a write, observes the peer's lease surviving host exit, kills its own isolated process group and verifies release. There must be one observed prompt, one marker, one empty report, no host result and no verifier invocation. The supervisor classifies this missing result as `unknown` with a null dispatch exit code. This tests interruption of the reference host even when launched from GrokBot. A real GrokBot disconnect requires separate executor evidence.
@@ -42,6 +43,8 @@ cmp "$TRIAL_B/host/manifest.json" "$TRIAL_C/host/manifest.json"
 ```
 
 GrokBot or the maintainer reviews and freezes each prompt, oracle, allowed diff, and positive and negative control before approving live trials. Record who froze the criteria and the manifest hash. The worker does not grade its output or edit the acceptance code. Use a fresh session for each arm. Predeclare the same provider, actual worker model, host model, cache strategy, timeout, credential scope, sandbox, allowed tool surface and environment configuration. Record the digests or stable IDs of the exact effective policy and shared runtime configuration. Randomize arm order within each pair. For every live run obtain operator approval of the provider, model and spending limit first.
+
+Both arms of `arms.py plan` still require `delegist 0.1.0-alpha.2` and reject alpha.3. Obtain Delegist from the exact alpha.2 tag or a trusted build of its commit `48c74a6bd429a11bdeb02026fb3a1377121e052881228e2fa9ac874c296a3199`. The host must verify the build provenance independently. The plan's `expected_release_commit` records the required revision and cannot establish which source produced a binary.
 
 The command planner probes only local versions in a disposable HOME. It prints JSON argv, trusted PATH, selected skill, entry-point hashes, expected alpha.2 revision, and matched provenance. Set `ADAPTER` to the same preinstalled absolute `codex-acp` 2.13.0 launcher in both arms. Use the same approved Codex adapter configuration for both arms. The `--model` operand here records the requested model. Neither command overrides the model in the adapter. Verify the effective model from worker/provider telemetry after the run.
 

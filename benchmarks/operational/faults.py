@@ -1,4 +1,4 @@
-"""Run hermetic alpha.2 fault fixtures. No provider or real adapter is invoked."""
+"""Run hermetic alpha.2 or alpha.3 fault fixtures. No provider or real adapter is invoked."""
 
 import argparse
 from contextlib import suppress
@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "examples"))
 from orchestrator import artifact_root, parse_receipt, report_metadata
 from receipt import extract, inspect
+
+OFFLINE_DELEGIST_VERSIONS = ("delegist 0.1.0-alpha.2", "delegist 0.1.0-alpha.3")
 
 NATIVE = {
     "completion": (0, None),
@@ -231,8 +233,9 @@ def main():
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
     binary = args.delegist.resolve(strict=True)
-    require(subprocess.check_output([binary, "--version"], timeout=5).strip()
-            == b"delegist 0.1.0-alpha.2", "use a trusted alpha.2 executable")
+    version = subprocess.check_output([binary, "--version"], timeout=5).decode().strip()
+    require(version in OFFLINE_DELEGIST_VERSIONS,
+            f"unexpected version {version!r}, use a trusted alpha.2 or alpha.3 executable")
     for case in args.case or cases:
         with tempfile.TemporaryDirectory(prefix="delegist-operational-") as temp:
             work, home, tools = (Path(temp) / name for name in ("workspace", "home", "bin"))
