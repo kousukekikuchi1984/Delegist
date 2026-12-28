@@ -16,9 +16,10 @@ Use immutable annotated Git tags named `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PAT
 | --- | --- |
 | [`v0.1.0-alpha.1`](releases/v0.1.0-alpha.1.md) | Verified implementation and formal verification checkpoint |
 | [`v0.1.0-alpha.2`](releases/v0.1.0-alpha.2.md) | Native ACP Integration checkpoint |
+| [`v0.1.0-alpha.3`](releases/v0.1.0-alpha.3.md) | Proposed model selection, worker usage and host verification checkpoint |
 | `v0.1.0-rc.1` | Validate the GrokBot-to-Codex path and operational handling of failed, unknown, and missing receipts |
 | `v0.1.0` | Accepted MVP and initial public release |
 
-The [native Rust ACP migration](https://github.com/kousukekikuchi1984/Delegist/pull/11) is complete. The December 18 continuation evaluation is pending.
+The [native Rust ACP migration](https://github.com/kousukekikuchi1984/Delegist/pull/11) is complete. The [GrokBot recovery drill](https://github.com/kousukekikuchi1984/Delegist/issues/25) and [matched host measurements](https://github.com/kousukekikuchi1984/Delegist/issues/26) remain open. Offline fixtures cover synthetic peers only.
 
 These milestones describe the checkpoint sequence. Dates and potential features remain open. Add alpha and release candidate iterations as needed.

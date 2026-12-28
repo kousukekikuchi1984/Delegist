@@ -31,7 +31,7 @@ All three returned protocolVersion 1. Codex returned -32000 Authentication requi
 
 Discovery launches trusted code with access to workspace, native configuration and login state. Claude checked authentication. Codex created .codex state. OpenCode created configuration, locks, logs and opencode.db. Restricted networking interfered with setup (including OpenCode ServeError). Network requests and native session persistence are possible. EOF closes the process without promising cleanup of native history. No inference trial was authorized.
 
-For a separate trial, record the exact models result and obtain operator approval for one ID and harmless task. Run once in isolation, retain private acknowledgement evidence, independently verify the task and compare native inference identities and counters for that exact session and scope. Record unavailable evidence or violations and stop even on failure. Proposed next checkpoint is 0.1.0-alpha.3 for additive CLI and report changes, subject to release gates.
+For a separate trial, record the exact models result and obtain operator approval for one ID and harmless task. Run once in isolation, retain private acknowledgement evidence, independently verify the task and compare native inference identities and counters for that exact session and scope. Record unavailable evidence or violations and stop even on failure. See the [proposed alpha.3 checkpoint](releases/v0.1.0-alpha.3.md) for CLI and report compatibility and release gates.
 
 ## CLI contract
 
