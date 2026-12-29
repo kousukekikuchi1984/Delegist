@@ -437,13 +437,16 @@ async def run(a):
         return await verify_output(a, ident)
     # Provision the verifier outside the worktree. Its assertions and any isolation
     # requirements are the host's responsibility. Never execute a returned command.
-    verifier = await asyncio.create_subprocess_exec(
-        str(a.verify.resolve()),
-        cwd=a.cwd,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    passed = await verifier.wait() == 0
+    try:
+        verifier = await asyncio.create_subprocess_exec(
+            str(a.verify.resolve()),
+            cwd=a.cwd,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        passed = await verifier.wait() == 0
+    except (OSError, RuntimeError, ValueError):
+        passed = False
     print(
         json.dumps(
             {"id": reply["id"], "status": "completed", "verified": passed},

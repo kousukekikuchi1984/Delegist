@@ -160,14 +160,46 @@ def expired(*_):
     raise TimeoutError
 
 
+def valid_result(identity, result):
+    if result["lifecycle"] != "finished" or not identity.items() <= result.items():
+        return False
+    fields = set(result) - set(identity) - {"lifecycle"}
+    if "repo" in identity:
+        from ci_watch import validate_ci
+        validate_ci(result["repo"], result["sha"], result["run_ids"])
+        if fields == {"ci", "error"}:
+            return result["ci"] == "unknown" and result["error"] == "SUPERVISOR_LOST"
+        return fields == {"ci"} and result["ci"] in ("success", "failure", "unknown")
+
+    fields -= {"execution", "acceptance", "reconciliation_required"}
+    status, verdict = result["execution"], result["acceptance"]
+    if result["reconciliation_required"] is not (status in ("failed", "unknown")):
+        return False
+    if "error" in fields and not re.fullmatch(r"[A-Z_]{1,40}", result["error"]):
+        return False
+    if "id" in fields and not re.fullmatch(r"exec-[A-Za-z0-9]{12}", result["id"]):
+        return False
+    if status is None:
+        return (fields == {"dispatch_attempted", "error"} and result["dispatch_attempted"] is False
+                and verdict == "rejected")
+    if status == "completed":
+        return (fields == {"id"} and verdict in ("accepted", "rejected")
+                or fields == {"id", "error"} and verdict == "rejected")
+    return (status in ("failed", "unknown") and verdict == "not_accepted"
+            and fields in ({"error"}, {"id", "error"}))
+
+
 def observe(root, task, timeout):
     directory = root / task
     if directory.is_symlink():
         raise ValueError
     with open_record(directory / "lock") as lock:
         identity = load(lock)
-        if identity["task"] != task:
+        if identity["task"] != task or set(identity) not in ({"task"}, {"task", "repo", "sha", "run_ids"}):
             raise ValueError
+        if "repo" in identity:
+            from ci_watch import validate_ci
+            validate_ci(identity["repo"], identity["sha"], identity["run_ids"])
         try:
             if timeout:
                 signal.signal(signal.SIGALRM, expired)
@@ -181,9 +213,7 @@ def observe(root, task, timeout):
         try:
             with open_record(directory / "result") as stream:
                 result = load(stream)
-            if (result["lifecycle"] != "finished" or not identity.items() <= result.items()
-                    or ("ci" in result) != ("repo" in identity)
-                    or ("execution" in result) == ("ci" in result)):
+            if not valid_result(identity, result):
                 raise ValueError
             return result
         except FileNotFoundError:
