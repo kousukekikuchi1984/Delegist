@@ -70,6 +70,8 @@ jobs:
       - run: python tests/reference_smoke.py --delegist "$DELEGIST_BINARY"
       - run: python tests/answer_admission.py
       - run: python benchmarks/operational/test_versions.py
+      - run: python tests/async_host.py --delegist "$DELEGIST_BINARY"
+      - run: python tests/ci_watch.py
       - name: Verify installer and package release files
         run: |
           version=$(python -c 'import tomllib; print("v" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
