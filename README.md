@@ -52,6 +52,7 @@ In the pre-migration verbose fixture, minimal quiet acpx emitted 20,993 stdout b
 - [Execution contract](docs/architecture.md) · [Security boundary](docs/security.md)
 - [Codex Cloud and Git SHA-256](docs/compatibility.md#git-object-format-and-codex-cloud)
 - [Orchestrator integration and experiment protocol](docs/experiment-protocol.md)
+- [Local background tasks and read-only CI monitoring](docs/async-host.md)
 - [Upstream landscape](docs/landscape.md) · [Source review](docs/review.md)
 
 [License status](LICENSE)
