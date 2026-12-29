@@ -141,6 +141,13 @@ exit 1
         finish("answer", "completed", "accepted", False)
         assert (base / "answer/verification").read_bytes() == b"Found one match."
 
+        # Verifier startup can fail after Delegist has already issued a valid receipt.
+        call(*submission("no-verifier", verifier=tools / "nonexistent"))
+        finish("no-verifier", "completed", "rejected", False)
+        reports = [p for p in home.rglob("report.json") if json.loads(p.read_bytes())["task"] == "no-verifier"]
+        assert len(reports) == 1 and results["no-verifier"]["id"] == reports[0].parent.name
+        assert (base / "no-verifier/prompt-observed").read_bytes() == b"\n"
+
         # Interrupt only our own detached supervisor. Verify the mock peer's lease survives,
         # then clean up the isolated fixture group before leaving the temporary workspace.
         lost = submission("lost", "orchestrator-interruption")
@@ -180,6 +187,14 @@ exit 1
             if path.is_file():
                 data = path.read_bytes()
                 assert b"ops:" not in data and b"Found one match." not in data, path
+        # A contradictory terminal record must never become evidence of acceptance.
+        damaged = state / "lost/result"
+        damaged.write_text(json.dumps(dict(results["lost"], acceptance="accepted")))
+        for command in ("get", "wait"):
+            call(command, "--task", "lost", code=2)
+        call("events", code=2)
+        damaged.write_text(json.dumps(results["lost"]))
+
         host[-1] = base / "state-link"
         host[-1].symlink_to(state)
         call("events", code=2)
