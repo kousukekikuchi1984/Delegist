@@ -53,6 +53,7 @@ In the pre-migration verbose fixture, minimal quiet acpx emitted 20,993 stdout b
 - [Codex Cloud and Git SHA-256](docs/compatibility.md#git-object-format-and-codex-cloud)
 - [Orchestrator integration and experiment protocol](docs/experiment-protocol.md)
 - [Local background tasks and read-only CI monitoring](docs/async-host.md)
+- [Optional Grok Bot notifications from a dedicated host](docs/dedicated-host.md)
 - [Upstream landscape](docs/landscape.md) · [Source review](docs/review.md)
 
 [License status](LICENSE)
