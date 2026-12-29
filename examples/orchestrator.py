@@ -399,6 +399,7 @@ async def run(a):
         str(a.cwd),
         "--prompt-file",
         str(a.prompt),
+        *(["--model", a.model] if a.model is not None else []),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
@@ -452,8 +453,7 @@ async def run(a):
     return 0 if passed else 1
 
 
-if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+def worker_arguments(p):
     p.add_argument("--delegist", default="delegist")
     p.add_argument("--agent", required=True, choices=["codex", "claude", "opencode"])
     p.add_argument("--task", required=True)
@@ -462,10 +462,16 @@ if __name__ == "__main__":
     p.add_argument(
         "--verify", required=True, type=Path, help="Trusted executable acceptance test"
     )
-    p.add_argument("--diagnostics", action="store_true")
-    p.add_argument("--usage", action="store_true", help="Read bounded worker usage explicitly")
+    p.add_argument("--model")
     p.add_argument("--require-output", choices=("execution", *ANSWER_MODES, "artifact"), default="execution")
     p.add_argument("--answer-channel", choices=("report-preview", "none"), default="report-preview")
     p.add_argument("--required-answer-bytes", type=int, help="Minimum required UTF-8 answer size")
     p.add_argument("--artifact-path", type=Path, help="Absolute file path under the trusted workspace")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    worker_arguments(p)
+    p.add_argument("--diagnostics", action="store_true")
+    p.add_argument("--usage", action="store_true", help="Read bounded worker usage explicitly")
     sys.exit(asyncio.run(run(p.parse_args())))
